@@ -1,6 +1,6 @@
 import { format } from "date-fns";
 
-import type { Priority, Task, TaskChange, TaskInput } from "./types";
+import type { AlertKind, Priority, Task, TaskChange, TaskInput } from "./types";
 import { PRIORITY_LABELS, STATUS_LABELS } from "./types";
 
 /** A task is overdue once its due date has passed and it is neither done nor paused. */
@@ -16,6 +16,147 @@ export function isTodayTask(task: Task, today: string): boolean {
 export function daysOverdue(task: Task, today: string): number {
   const ms = new Date(`${today}T00:00:00Z`).getTime() - new Date(`${task.dueDate}T00:00:00Z`).getTime();
   return Math.max(0, Math.round(ms / 86_400_000));
+}
+
+/** Thresholds for the progress agent's warnings, in days. */
+export const DUE_SOON_DAYS = 3;
+export const STALE_DAYS = 7;
+export const HIGH_STALLED_DAYS = 3;
+export const WORKLOAD_WINDOW_DAYS = 7;
+
+function daysBetween(fromKey: string, toKey: string): number {
+  const ms = new Date(`${toKey}T00:00:00Z`).getTime() - new Date(`${fromKey}T00:00:00Z`).getTime();
+  return Math.round(ms / 86_400_000);
+}
+
+/** Open means neither done nor paused. */
+export function isOpen(task: Task): boolean {
+  return task.status !== "done" && task.status !== "paused";
+}
+
+/** Whole days since the task was last changed, by the viewer's local date. */
+export function daysSinceUpdate(task: Task, today: string): number {
+  return Math.max(0, daysBetween(toDateKey(new Date(task.updatedAt)), today));
+}
+
+/** Due today or within the next DUE_SOON_DAYS days, and still open. */
+export function isDueSoon(task: Task, today: string): boolean {
+  const left = daysBetween(today, task.dueDate);
+  return isOpen(task) && left >= 0 && left <= DUE_SOON_DAYS;
+}
+
+/** Open and not changed for STALE_DAYS days or more. */
+export function isStale(task: Task, today: string): boolean {
+  return isOpen(task) && daysSinceUpdate(task, today) >= STALE_DAYS;
+}
+
+/**
+ * High priority and either still pending HIGH_STALLED_DAYS days after its start date,
+ * or in progress without any change for HIGH_STALLED_DAYS days.
+ */
+export function isHighPriorityStalled(task: Task, today: string): boolean {
+  if (task.priority !== "high") return false;
+  if (task.status === "pending") return daysBetween(task.startDate, today) >= HIGH_STALLED_DAYS;
+  if (task.status === "in_progress") return daysSinceUpdate(task, today) >= HIGH_STALLED_DAYS;
+  return false;
+}
+
+export interface TaskAlert {
+  task: Task;
+  kind: AlertKind;
+  /** The rule and the actual values that triggered the warning. */
+  basis: string;
+}
+
+/** Every warning with its evidence; one task can appear under several kinds. */
+export function getTaskAlerts(tasks: Task[], today: string): TaskAlert[] {
+  const alerts: TaskAlert[] = [];
+  for (const task of tasks) {
+    if (isOverdue(task, today)) {
+      alerts.push({
+        task,
+        kind: "overdue",
+        basis: `截止日 ${formatDate(task.dueDate)}，已逾期 ${daysOverdue(task, today)} 天`,
+      });
+    } else if (isDueSoon(task, today)) {
+      const left = daysBetween(today, task.dueDate);
+      alerts.push({
+        task,
+        kind: "due_soon",
+        basis: `截止日 ${formatDate(task.dueDate)}，${left === 0 ? "今天到期" : `剩 ${left} 天`}`,
+      });
+    }
+    if (isHighPriorityStalled(task, today)) {
+      alerts.push({
+        task,
+        kind: "high_stalled",
+        basis:
+          task.status === "pending"
+            ? `優先程度高，開始日 ${formatDate(task.startDate)} 已過 ${daysBetween(task.startDate, today)} 天仍待處理`
+            : `優先程度高，進行中但已 ${daysSinceUpdate(task, today)} 天沒有更新`,
+      });
+    }
+    if (isStale(task, today)) {
+      alerts.push({ task, kind: "stale", basis: `已 ${daysSinceUpdate(task, today)} 天沒有任何更新` });
+    }
+  }
+  const order: Record<AlertKind, number> = { overdue: 0, high_stalled: 1, due_soon: 2, stale: 3 };
+  return alerts.sort((a, b) => order[a.kind] - order[b.kind] || a.task.dueDate.localeCompare(b.task.dueDate));
+}
+
+export interface Progress {
+  total: number;
+  pending: number;
+  inProgress: number;
+  review: number;
+  done: number;
+  paused: number;
+  overdue: number;
+  dueSoon: number;
+}
+
+export function getProgress(tasks: Task[], today: string): Progress {
+  const count = (test: (t: Task) => boolean) => tasks.filter(test).length;
+  return {
+    total: tasks.length,
+    pending: count((t) => t.status === "pending"),
+    inProgress: count((t) => t.status === "in_progress"),
+    review: count((t) => t.status === "review"),
+    done: count((t) => t.status === "done"),
+    paused: count((t) => t.status === "paused"),
+    overdue: count((t) => isOverdue(t, today)),
+    dueSoon: count((t) => isDueSoon(t, today)),
+  };
+}
+
+export interface Workload {
+  /** Empty string for tasks nobody is assigned to. */
+  assigneeId: string;
+  open: number;
+  overdue: number;
+  /** Open tasks due within WORKLOAD_WINDOW_DAYS days, overdue ones excluded. */
+  dueWithinWeek: number;
+  /** At least twice the average open count and at least 3 more than it. Counts only, not difficulty. */
+  uneven: boolean;
+}
+
+export function getWorkloads(tasks: Task[], today: string): Workload[] {
+  const byPerson = new Map<string, Task[]>();
+  for (const t of tasks.filter(isOpen)) byPerson.set(t.assigneeId, [...(byPerson.get(t.assigneeId) ?? []), t]);
+  const assigned = [...byPerson].filter(([id]) => id !== "");
+  const average = assigned.length === 0 ? 0 : assigned.reduce((n, [, list]) => n + list.length, 0) / assigned.length;
+  return [...byPerson]
+    .map(([assigneeId, list]) => ({
+      assigneeId,
+      open: list.length,
+      overdue: list.filter((t) => isOverdue(t, today)).length,
+      dueWithinWeek: list.filter((t) => {
+        const left = daysBetween(today, t.dueDate);
+        return left >= 0 && left <= WORKLOAD_WINDOW_DAYS;
+      }).length,
+      uneven: assigneeId !== "" && list.length >= average * 2 && list.length - average >= 3,
+    }))
+    .sort((a, b) => b.open - a.open || b.overdue - a.overdue);
 }
 
 export interface TaskStats {

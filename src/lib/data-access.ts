@@ -72,7 +72,7 @@ export async function loadAppState(): Promise<AppState | null> {
     supabase.from("user_companies").select("user_id, company_id"),
     supabase
       .from("tasks")
-      .select("id, title, category, company_id, assignee_id, start_date, due_date, status, priority, notes")
+      .select("id, title, category, company_id, assignee_id, start_date, due_date, status, priority, notes, updated_at")
       .order("created_at", { ascending: false })
       .order("id")
       .limit(1000),
@@ -126,6 +126,7 @@ export async function loadAppState(): Promise<AppState | null> {
       status: t.status as Task["status"],
       priority: t.priority as Task["priority"],
       notes: t.notes,
+      updatedAt: t.updated_at,
     })),
     suggestions: (suggestions.data ?? []).map((s) => ({
       id: s.id,

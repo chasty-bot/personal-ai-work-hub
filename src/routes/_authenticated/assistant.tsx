@@ -1,12 +1,36 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { AlarmClock, Info, ListOrdered, Sparkles } from "lucide-react";
+import { AlarmClock, BarChart3, Info, ListOrdered, Sparkles, TriangleAlert, Users } from "lucide-react";
 
-import { PriorityBadge } from "@/components/badges";
+import { PriorityBadge, ToneBadge } from "@/components/badges";
 import { PageHeader } from "@/components/page-header";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { pageHead } from "@/lib/head";
 import { useAppData } from "@/lib/store";
-import { daysOverdue, formatDate, getTaskStats, isOverdue, isTodayTask, rankOpenTasks } from "@/lib/task-rules";
+import {
+  DUE_SOON_DAYS,
+  HIGH_STALLED_DAYS,
+  STALE_DAYS,
+  WORKLOAD_WINDOW_DAYS,
+  daysOverdue,
+  formatDate,
+  getProgress,
+  getTaskAlerts,
+  getTaskStats,
+  getWorkloads,
+  isOverdue,
+  isTodayTask,
+  rankOpenTasks,
+} from "@/lib/task-rules";
+import { ALERT_LABELS, type AlertKind } from "@/lib/types";
+
+const ALERT_TONES: Record<AlertKind, "danger" | "warning" | "muted"> = {
+  overdue: "danger",
+  high_stalled: "danger",
+  due_soon: "warning",
+  stale: "muted",
+};
+const th = "px-3 py-2 text-left font-medium whitespace-nowrap";
+const td = "px-3 py-2.5 tabular-nums whitespace-nowrap";
 
 export const Route = createFileRoute("/_authenticated/assistant")({
   head: () => pageHead("AI 助理", "今日工作摘要、逾期提醒與工作優先順序建議。"),
@@ -24,6 +48,15 @@ function AssistantPage() {
   const review = tasks.filter((t) => t.status === "review").length;
   const name = (id: string) => members.find((m) => m.id === id)?.name ?? "未指派";
   const company = (id: string) => companies.find((c) => c.id === id)?.name ?? "未指定公司";
+  const alerts = getTaskAlerts(tasks, today);
+  const workloads = getWorkloads(tasks, today);
+  const progress = companies.map((c) => ({
+    company: c,
+    numbers: getProgress(
+      tasks.filter((t) => t.companyId === c.id),
+      today,
+    ),
+  }));
 
   return (
     <div>
@@ -34,7 +67,7 @@ function AssistantPage() {
       </p>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <Card className="shadow-(--shadow-card) lg:col-span-2">
+        <Card className="min-w-0 shadow-(--shadow-card) lg:col-span-2">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <Sparkles className="h-4 w-4 text-primary" />
@@ -60,7 +93,7 @@ function AssistantPage() {
           </CardContent>
         </Card>
 
-        <Card className="shadow-(--shadow-card)">
+        <Card className="min-w-0 shadow-(--shadow-card)">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <AlarmClock className="h-4 w-4 text-destructive" />
@@ -94,7 +127,7 @@ function AssistantPage() {
           </CardContent>
         </Card>
 
-        <Card className="shadow-(--shadow-card)">
+        <Card className="min-w-0 shadow-(--shadow-card)">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
               <ListOrdered className="h-4 w-4 text-info" />
@@ -129,6 +162,133 @@ function AssistantPage() {
                 ))}
               </ol>
             )}
+          </CardContent>
+        </Card>
+
+        <Card className="min-w-0 shadow-(--shadow-card) lg:col-span-2">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <BarChart3 className="h-4 w-4 text-primary" />
+              各公司任務進度
+            </CardTitle>
+            <CardDescription>
+              即將到期：今天起 {DUE_SOON_DAYS} 天內到期且尚未完成
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="border-b text-xs text-muted-foreground">
+                  <tr>
+                    <th className={th}>公司／診所</th>
+                    <th className={th}>待處理</th>
+                    <th className={th}>進行中</th>
+                    <th className={th}>待確認</th>
+                    <th className={th}>已完成</th>
+                    <th className={th}>暫停</th>
+                    <th className={th}>已逾期</th>
+                    <th className={th}>即將到期</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {progress.map(({ company: c, numbers: n }) => (
+                    <tr key={c.id}>
+                      <td className="px-3 py-2.5 font-medium whitespace-nowrap">{c.name}</td>
+                      <td className={td}>{n.pending}</td>
+                      <td className={td}>{n.inProgress}</td>
+                      <td className={td}>{n.review}</td>
+                      <td className={td}>{n.done}</td>
+                      <td className={td}>{n.paused}</td>
+                      <td className={n.overdue > 0 ? `${td} font-medium text-destructive` : td}>{n.overdue}</td>
+                      <td className={n.dueSoon > 0 ? `${td} font-medium text-warning` : td}>{n.dueSoon}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="min-w-0 shadow-(--shadow-card) lg:col-span-2">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <TriangleAlert className="h-4 w-4 text-warning" />
+              異常預警
+            </CardTitle>
+            <CardDescription>
+              依固定規則判斷：已過截止日；{DUE_SOON_DAYS} 天內到期；{STALE_DAYS} 天以上沒有更新；優先程度高但{" "}
+              {HIGH_STALLED_DAYS} 天沒有進展。每筆都列出判斷依據。
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {alerts.length === 0 ? (
+              <p className="py-4 text-center text-sm text-muted-foreground">目前沒有符合預警規則的任務</p>
+            ) : (
+              <ul className="divide-y">
+                {alerts.map((a) => (
+                  <li
+                    key={`${a.task.id}-${a.kind}`}
+                    className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3 py-3 first:pt-0 last:pb-0"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">{a.task.title}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {company(a.task.companyId)}・{name(a.task.assigneeId)}
+                      </p>
+                      <p className="mt-1 text-xs">依據：{a.basis}</p>
+                    </div>
+                    <ToneBadge tone={ALERT_TONES[a.kind]}>{ALERT_LABELS[a.kind]}</ToneBadge>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="min-w-0 shadow-(--shadow-card) lg:col-span-2">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Users className="h-4 w-4 text-info" />
+              人員工作負荷
+            </CardTitle>
+            <CardDescription>
+              僅依任務數量統計。系統沒有工時或難度資料，數量多不代表工作量一定較重。
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {workloads.length === 0 ? (
+              <p className="py-4 text-center text-sm text-muted-foreground">目前沒有未完成的任務</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="border-b text-xs text-muted-foreground">
+                    <tr>
+                      <th className={th}>人員</th>
+                      <th className={th}>未完成</th>
+                      <th className={th}>已逾期</th>
+                      <th className={th}>{WORKLOAD_WINDOW_DAYS} 天內到期</th>
+                      <th className={th}>備註</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {workloads.map((w) => (
+                      <tr key={w.assigneeId}>
+                        <td className="px-3 py-2.5 font-medium whitespace-nowrap">{name(w.assigneeId)}</td>
+                        <td className={td}>{w.open}</td>
+                        <td className={w.overdue > 0 ? `${td} font-medium text-destructive` : td}>{w.overdue}</td>
+                        <td className={td}>{w.dueWithinWeek}</td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          {w.uneven ? <ToneBadge tone="warning">分配可能不均</ToneBadge> : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="mt-3 text-xs text-muted-foreground">
+              「分配可能不均」：未完成數達所有人平均的 2 倍，且至少多 3 項。
+            </p>
           </CardContent>
         </Card>
       </div>

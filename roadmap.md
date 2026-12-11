@@ -2,6 +2,13 @@
 
 - [x] Real storage and sign-in (Lovable Cloud database with row-level security, Lovable Auth).
 - [ ] n8n connection: waits on the user's n8n webhook details.
-- [ ] Real AI summary and suggestions: waits on the user asking for it (current version is rule-based preview; suggestions are demo rows).
+- Progress agent (approved plan in .lovable/plan/, order C/D → A → B → E → F → G → H; one stage per turn, report then wait for the user):
+  - [x] C/D rule-based progress, warnings and workload on the AI 助理 page.
+  - [ ] A server-side AI connection. Waits on the user confirming stage C/D.
+  - [ ] B safe task snapshot (names as codes, no emails).
+  - [ ] E AI suggestions: `agent_runs` table and `propose_suggestions` function.
+  - [ ] F verify approval flow with AI suggestions.
+  - [ ] G "開始分析" button, saved summary, run history.
+  - [ ] H daily schedule; n8n waits on webhook details.
 - [ ] Replace demo companies, clinics and staff with real names: waits on the user.
 - [ ] Sign-in checked in the sandbox only up to the hosted sign-in page; the owner should confirm a full sign-in and sign-out in the preview.

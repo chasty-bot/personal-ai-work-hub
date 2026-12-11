@@ -73,8 +73,10 @@ export interface Task {
   status: TaskStatus;
   priority: Priority;
   notes: string;
+  /** ISO timestamp of the last change, set by the database. */
+  updatedAt: string;
 }
-export type TaskInput = Omit<Task, "id">;
+export type TaskInput = Omit<Task, "id" | "updatedAt">;
 export type MemberInput = Omit<Member, "id">;
 
 export interface TaskChange {
@@ -120,3 +122,11 @@ export interface LogEntry {
   actor: string;
   result: string;
 }
+
+export type AlertKind = "overdue" | "due_soon" | "stale" | "high_stalled";
+export const ALERT_LABELS: Record<AlertKind, string> = {
+  overdue: "已逾期",
+  due_soon: "即將到期",
+  stale: "久未更新",
+  high_stalled: "高優先停滯",
+};
