@@ -83,6 +83,74 @@ export type Database = {
           },
         ]
       }
+      agent_run_companies: {
+        Row: {
+          agent_run_id: string
+          company_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          agent_run_id: string
+          company_id: string
+        }
+        Update: {
+          agent_run_id?: string
+          company_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agent_run_companies_agent_run_id_fkey"
+            columns: ["agent_run_id"]
+            isOneToOne: false
+            referencedRelation: "agent_runs"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_run_companies_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      agent_run_keys: {
+        Row: {
+          agent_run_id: string
+          task_code: string
+          task_id: string | null
+          task_updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          agent_run_id: string
+          task_code: string
+          task_id?: string | null
+          task_updated_at: string
+        }
+        Update: {
+          agent_run_id?: string
+          task_code?: string
+          task_id?: string | null
+          task_updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agent_run_keys_agent_run_id_fkey"
+            columns: ["agent_run_id"]
+            isOneToOne: false
+            referencedRelation: "agent_runs"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_run_keys_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       agent_runs: {
         Row: {
           created_by: string | null

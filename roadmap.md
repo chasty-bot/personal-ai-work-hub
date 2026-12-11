@@ -9,7 +9,8 @@
   - [x] B safe task snapshot: codes for tasks, companies and people, checked notes, preview on AI 助理; no AI call.
   - E is built in small steps the user confirms one at a time (final plan in .lovable/plan.md plus the user's later rules on unknown runs, caller identity, run visibility and manual resolution):
     - [x] E1 `agent_runs` table (migration 0004), no client access, one running run per person, finished status locked.
-    - [ ] E2 onward: `agent_run_companies` (company RESTRICT) with read policies, `agent_run_keys` (design agreed: agent_run_id, task_code, task_id, task_updated_at; no client read), `ai_suggestions.agent_run_id`, procedures `start_agent_run` / `complete_agent_run` / `fail_agent_run` / `resolve_unknown_agent_run`, then server analysis code. Waits on the user confirming E1.
+    - [x] E2 `agent_run_companies` (company RESTRICT) and `agent_run_keys` (migration 0005): no policies, no client access; `service_role` reads companies only, nothing on keys. Per the user's E2 spec no read policy was added yet.
+    - [ ] E3 onward: run-history read access for `agent_runs` / `agent_run_companies`, `ai_suggestions.agent_run_id`, procedures `start_agent_run` / `complete_agent_run` / `fail_agent_run` / `resolve_unknown_agent_run`, then server analysis code. Waits on the user confirming E2.
   - [ ] F verify approval flow with AI suggestions.
   - [ ] G "開始分析" button, saved summary, run history.
   - [ ] H daily schedule; n8n waits on webhook details.

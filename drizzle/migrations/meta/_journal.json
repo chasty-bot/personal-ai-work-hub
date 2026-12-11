@@ -36,6 +36,13 @@
       "when": 1796967419377,
       "tag": "0004_create_agent_runs",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796968916407,
+      "tag": "0005_create_agent_run_companies_and_keys",
+      "breakpoints": true
     }
   ]
 }
