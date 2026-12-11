@@ -28,3 +28,12 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+
+- Pages read and write data only through `useAppData()` in `src/lib/store.tsx`; why: the in-memory store is to be replaced by Supabase without touching pages.
+- Domain types and label maps live in `src/lib/types.ts`; business rules (overdue, stats, ranking, validation, permissions) live as pure functions in `src/lib/task-rules.ts` and `src/lib/permissions.ts`, tested in `src/test/rules.test.ts`; why: one place to change a rule.
+- The store seeds after mount and the shell renders pages only once data exists; why: demo dates depend on the viewer's local date, which SSR cannot know.
+- Outbound automation goes through `src/lib/integrations/n8n.ts` (currently a no-op); why: single hook point for the future n8n webhook.
+- The app shell (sidebar, header) is `src/components/app-shell.tsx`, rendered in `__root.tsx`; new pages need an entry in its nav arrays.
+- Permission checks in the UI are demo-only until real sign-in exists; when a backend is added, enforce them server-side too.
