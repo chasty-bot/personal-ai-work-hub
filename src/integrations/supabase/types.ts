@@ -83,6 +83,100 @@ export type Database = {
           },
         ]
       }
+      agent_runs: {
+        Row: {
+          created_by: string | null
+          created_by_name: string
+          discard_reasons: NonNullable<Json>
+          error_code: string | null
+          error_message: string | null
+          finished_at: string | null
+          id: string
+          input_snapshot: NonNullable<Json>
+          input_tokens: number | null
+          model: string
+          output_tokens: number | null
+          prompt_version: string
+          raw_response: string | null
+          request_id: string | null
+          resolution_reason: string | null
+          resolution_status: string | null
+          resolved_at: string | null
+          resolved_by: string | null
+          started_at: string
+          status: string
+          suggestions_created: number
+          suggestions_discarded: number
+          summary: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_by?: string | null
+          created_by_name: string
+          discard_reasons?: NonNullable<Json>
+          error_code?: string | null
+          error_message?: string | null
+          finished_at?: string | null
+          id?: string
+          input_snapshot: NonNullable<Json>
+          input_tokens?: number | null
+          model: string
+          output_tokens?: number | null
+          prompt_version: string
+          raw_response?: string | null
+          request_id?: string | null
+          resolution_reason?: string | null
+          resolution_status?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+          started_at?: string
+          status?: string
+          suggestions_created?: number
+          suggestions_discarded?: number
+          summary?: string | null
+        }
+        Update: {
+          created_by?: string | null
+          created_by_name?: string
+          discard_reasons?: NonNullable<Json>
+          error_code?: string | null
+          error_message?: string | null
+          finished_at?: string | null
+          id?: string
+          input_snapshot?: NonNullable<Json>
+          input_tokens?: number | null
+          model?: string
+          output_tokens?: number | null
+          prompt_version?: string
+          raw_response?: string | null
+          request_id?: string | null
+          resolution_reason?: string | null
+          resolution_status?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+          started_at?: string
+          status?: string
+          suggestions_created?: number
+          suggestions_discarded?: number
+          summary?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agent_runs_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_runs_resolved_by_fkey"
+            columns: ["resolved_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       ai_suggestions: {
         Row: {
           change: Json | null
