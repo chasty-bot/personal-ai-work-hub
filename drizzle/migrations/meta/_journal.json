@@ -15,6 +15,13 @@
       "when": 1796956875718,
       "tag": "0001_tighten_function_and_table_privileges",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796960271286,
+      "tag": "0002_restrict_positions_writes_to_admins",
+      "breakpoints": true
     }
   ]
 }
