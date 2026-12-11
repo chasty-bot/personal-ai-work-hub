@@ -1,9 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { AlarmClock, BarChart3, Info, ListOrdered, Sparkles, TriangleAlert, Users } from "lucide-react";
+import { AlarmClock, BarChart3, Info, ListOrdered, PlugZap, Sparkles, TriangleAlert, Users } from "lucide-react";
+import { useState } from "react";
 
 import { PriorityBadge, ToneBadge } from "@/components/badges";
 import { PageHeader } from "@/components/page-header";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import type { AiConnectionResult } from "@/lib/ai-connection";
 import { pageHead } from "@/lib/head";
 import { useAppData } from "@/lib/store";
 import {
@@ -38,7 +41,7 @@ export const Route = createFileRoute("/_authenticated/assistant")({
 });
 
 function AssistantPage() {
-  const { tasks, members, companies, today } = useAppData();
+  const { tasks, members, companies, today, can } = useAppData();
   const stats = getTaskStats(tasks, today);
   const overdue = tasks
     .filter((t) => isOverdue(t, today))
@@ -65,6 +68,8 @@ function AssistantPage() {
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-info" />
         目前內容是依任務資料自動整理的預覽，尚未串接 AI。串接後，這裡會顯示 AI 產生的摘要與建議。
       </p>
+
+      {can("ai_analyze") ? <AiConnectionTest /> : null}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card className="min-w-0 shadow-(--shadow-card) lg:col-span-2">
@@ -299,5 +304,66 @@ function AssistantPage() {
         </Card>
       </div>
     </div>
+  );
+}
+
+/** Stage A only: proves the server can reach AI. Runs on the button, never when the page opens. */
+function AiConnectionTest() {
+  const { testAiConnection } = useAppData();
+  const [running, setRunning] = useState(false);
+  const [result, setResult] = useState<AiConnectionResult | null>(null);
+
+  const run = async () => {
+    setRunning(true);
+    setResult(await testAiConnection());
+    setRunning(false);
+  };
+
+  return (
+    <Card className="mb-6 min-w-0 shadow-(--shadow-card)">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <PlugZap className="h-4 w-4 text-primary" />
+          AI 連線測試
+        </CardTitle>
+        <CardDescription>
+          只送出一句虛構的測試文字，不包含任何任務、人員或公司資料。每按一次會使用少量 AI 點數；開啟或重新整理頁面不會呼叫
+          AI。
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <Button onClick={() => void run()} disabled={running}>
+          {running ? "測試中…" : "測試 AI 連線"}
+        </Button>
+        {result ? (
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm" aria-live="polite">
+            <dt className="text-muted-foreground">結果</dt>
+            <dd className={result.ok ? "font-medium" : "font-medium text-destructive"}>
+              {result.ok ? "連線成功" : result.message}
+            </dd>
+            {result.ok ? (
+              <>
+                <dt className="text-muted-foreground">AI 回覆</dt>
+                <dd className="break-words">{result.text}</dd>
+                <dt className="text-muted-foreground">模型</dt>
+                <dd className="break-words">{result.model}</dd>
+                <dt className="text-muted-foreground">用量</dt>
+                <dd className="tabular-nums">
+                  {result.usage
+                    ? `輸入 ${result.usage.inputTokens}、輸出 ${result.usage.outputTokens}、合計 ${result.usage.totalTokens} token`
+                    : "這次回覆沒有附上用量"}
+                </dd>
+              </>
+            ) : null}
+            {result.requestId ? (
+              <>
+                <dt className="text-muted-foreground">請求編號</dt>
+                <dd className="break-all font-mono text-xs">{result.requestId}</dd>
+              </>
+            ) : null}
+          </dl>
+        ) : null}
+      </CardContent>
+    </Card>
   );
 }

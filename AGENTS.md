@@ -44,3 +44,6 @@ use the editor.
 - Outbound automation goes through `src/lib/integrations/n8n.ts` (currently a no-op); why: single hook point for the future n8n webhook.
 - The app shell (sidebar, header) is `src/components/app-shell.tsx`; new pages need an entry in its nav arrays.
 - Workload totals include every task status and every visible member, including zero assignments; open-work warnings exclude done and paused tasks and average across visible members, never unassigned work; why: assignment totals must reconcile with the task list without widening data access.
+- AI calls go only through `src/lib/ai-agent.server.ts` using `@lovable.dev/ai-gateway`, reached by server functions in `src/lib/ai-agent.functions.ts` that take no access-deciding input and first check the caller's own `has_permission('ai_analyze')` plus company membership; client-safe result types, stream reader and failure messages live in `src/lib/ai-connection.ts`; why: one billed entry point, authorised in the database, never on page load.
+- AI failures are returned as typed results, never retried automatically; why: a failed call may already be charged.
+- After changing AI models run `bunx ai-gateway generate --model <id>` (output in `src/generated/ai-gateway`, not hand-edited); why: model contracts are type-checked.

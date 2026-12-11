@@ -30,6 +30,7 @@ export const PERMISSIONS = [
   { key: "task_delete", label: "刪除任務" },
   { key: "member_manage", label: "管理人員與職位" },
   { key: "ai_approve", label: "核准 AI 建議" },
+  { key: "ai_analyze", label: "執行 AI 分析" },
   { key: "log_view", label: "檢視執行紀錄" },
 ] as const;
 export type PermissionKey = (typeof PERMISSIONS)[number]["key"];

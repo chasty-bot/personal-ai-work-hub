@@ -1,10 +1,13 @@
 // The single data layer. Pages read and write only through useAppData(); the database calls
 // themselves live in data-access.ts and access is enforced by row-level security.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { lovable } from "@/integrations/lovable-client";
+import { testAiConnection as testAiConnectionFn } from "./ai-agent.functions";
+import type { AiConnectionResult } from "./ai-connection";
 import {
   decideSuggestionRpc,
   deleteMemberRow,
@@ -44,6 +47,11 @@ export interface AppData extends AppState {
   togglePermission: (positionId: string, key: PermissionKey) => Promise<boolean>;
   /** Resolves to the recorded result, or null when the decision was refused. */
   decideSuggestion: (id: string, approve: boolean) => Promise<string | null>;
+  /**
+   * Sends one fixed fictional sentence to AI. Called only from a button, never on page load.
+   * Resolves to null when the request itself could not be made.
+   */
+  testAiConnection: () => Promise<AiConnectionResult | null>;
 }
 
 export type AppDataStatus = "loading" | "ready" | "error" | "no-access";
@@ -65,6 +73,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   // Set after mount: "today" depends on the viewer's timezone, which the server cannot know.
   const [today, setToday] = useState("");
   const [pending, setPending] = useState(0);
+  const callAiTest = useServerFn(testAiConnectionFn);
 
   useEffect(() => {
     setToday(toDateKey(new Date()));
@@ -155,8 +164,23 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         });
         return outcome.ok ? outcome.value : null;
       },
+
+      testAiConnection: async () => {
+        setPending((n) => n + 1);
+        try {
+          const result = await callAiTest();
+          if (!result.ok) toast.error(result.message);
+          return result;
+        } catch {
+          // The answer never arrived, so the request may still have run.
+          toast.error("無法確認這次 AI 連線的結果，請先到用量紀錄確認，不要直接重試");
+          return null;
+        } finally {
+          setPending((n) => n - 1);
+        }
+      },
     };
-  }, [state, today, pending, run]);
+  }, [state, today, pending, run, callAiTest]);
 
   const status = useMemo<StatusValue>(() => {
     const retry = () => void query.refetch();
