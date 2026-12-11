@@ -31,9 +31,14 @@ use the editor.
 
 ## Project rules
 
-- Pages read and write data only through `useAppData()` in `src/lib/store.tsx`; why: the in-memory store is to be replaced by Supabase without touching pages.
-- Domain types and label maps live in `src/lib/types.ts`; business rules (overdue, stats, ranking, validation, permissions) live as pure functions in `src/lib/task-rules.ts` and `src/lib/permissions.ts`, tested in `src/test/rules.test.ts`; why: one place to change a rule.
-- The store seeds after mount and the shell renders pages only once data exists; why: demo dates depend on the viewer's local date, which SSR cannot know.
+- Pages read and write data only through `useAppData()` in `src/lib/store.tsx`; all database calls live in `src/lib/data-access.ts`; why: one data layer, pages stay unaware of the backend.
+- Domain types and label maps live in `src/lib/types.ts`; client-side rules (overdue, stats, ranking, validation, permission display) are pure functions in `src/lib/task-rules.ts` and `src/lib/permissions.ts`, tested in `src/test/rules.test.ts`; why: one place to change a rule.
+- Access control is enforced in the database: every table has RLS combining position permission (`has_permission`) with company membership (`user_company_ids`); UI `can()` checks only shape the screen; why: front-end parameters must never widen access.
+- `users`, `user_roles`, `user_companies`, `ai_suggestions`, `approvals` and `agent_logs` have no direct write grants; they change only through SECURITY DEFINER functions (`save_member`, `delete_member`, `decide_suggestion`) that re-check the caller; why: prevents self-promotion and double execution.
+- Approving or rejecting an AI suggestion goes only through `decide_suggestion`, which locks the row, requires `pending`, re-reads the task and writes approval + log in one transaction; why: a suggestion must never run twice.
+- Sign-in is Lovable Auth only (never `supabase.auth`); `public.users.auth_user_id` holds the auth id and is linked by email at sign-in in `src/lib/member-link.server.ts` via the service-role-only `link_user_account`; why: admins pre-authorise people by email before they have an account.
+- All app pages live under `src/routes/_authenticated/` (guard in its `route.tsx`, which also mounts the data provider and shell); `/auth` is the only public page; why: the system is internal.
+- Write functions in `useAppData()` return a promise that resolves false (after showing an error toast) on failure; callers show the success toast only on true; why: consistent loading, success and error feedback.
+- "Today" is set after mount from the viewer's local date; why: SSR cannot know the viewer's timezone.
 - Outbound automation goes through `src/lib/integrations/n8n.ts` (currently a no-op); why: single hook point for the future n8n webhook.
-- The app shell (sidebar, header) is `src/components/app-shell.tsx`, rendered in `__root.tsx`; new pages need an entry in its nav arrays.
-- Permission checks in the UI are demo-only until real sign-in exists; when a backend is added, enforce them server-side too.
+- The app shell (sidebar, header) is `src/components/app-shell.tsx`; new pages need an entry in its nav arrays.
