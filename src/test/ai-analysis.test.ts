@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   ANALYSIS_INSTRUCTIONS,
   ANALYSIS_PROMPT_VERSION,
+  ANALYSIS_RAW_MAX,
   ANALYSIS_RESPONSE_SCHEMA,
   buildAnalysisInput,
   codesOf,
@@ -19,7 +20,7 @@ import {
 } from "@/lib/ai-snapshot";
 
 const names = ["林雅婷", "康澄診所", "王"];
-const keep = <T,>(items: readonly T[]) => [...items];
+const keep = <T>(items: readonly T[]) => [...items];
 const ID_1 = "11111111-1111-4111-8111-111111111111";
 const ID_2 = "22222222-2222-4222-8222-222222222222";
 
@@ -42,7 +43,10 @@ function task(id: string, over: Partial<SnapshotSourceTask> = {}): SnapshotSourc
 
 const built = buildSnapshot(
   {
-    tasks: [task(ID_1, { notes: "待主管確認。" }), task(ID_2, { priority: "low", notes: "請林雅婷處理" })],
+    tasks: [
+      task(ID_1, { notes: "待主管確認。" }),
+      task(ID_2, { priority: "low", notes: "請林雅婷處理" }),
+    ],
     knownNames: names,
   },
   "2026-12-11",
@@ -52,7 +56,12 @@ const snapshot = built.snapshot;
 
 const answer = (suggestions: unknown[], summary: unknown = "有一項高優先任務接近期限。") =>
   JSON.stringify({ summary, suggestions });
-const good = { task_code: "T01", type: "priority", reason: "期限接近且尚未完成。", change: { priority: "medium" } };
+const good = {
+  task_code: "T01",
+  type: "priority",
+  reason: "期限接近且尚未完成。",
+  change: { priority: "medium" },
+};
 const check = (raw: string) => validateAnalysisResponse(raw, snapshot, names);
 const codeOfFailure = (raw: string) => {
   const result = check(raw);
@@ -80,8 +89,13 @@ describe("instructions and input", () => {
   it("send exactly the snapshot and nothing that identifies anyone", () => {
     const sent = buildAnalysisInput(snapshot);
     expect(JSON.parse(sent)).toEqual(snapshot);
-    for (const secret of [ID_1, ID_2, "3333", "4444", "林雅婷", "康澄", "@"]) expect(sent).not.toContain(secret);
-    expect(Object.keys(JSON.parse(sent))).toEqual(["generatedOn", "doneIncludedIfChangedWithinDays", "tasks"]);
+    for (const secret of [ID_1, ID_2, "3333", "4444", "林雅婷", "康澄", "@"])
+      expect(sent).not.toContain(secret);
+    expect(Object.keys(JSON.parse(sent))).toEqual([
+      "generatedOn",
+      "doneIncludedIfChangedWithinDays",
+      "tasks",
+    ]);
   });
 
   it("allow no extra fields in the answer format", () => {
@@ -93,35 +107,54 @@ describe("instructions and input", () => {
 describe("check of the data before it is sent", () => {
   it("passes what buildSnapshot makes, with exactly the allowed fields", () => {
     expect(checkSnapshot(snapshot, names)).toEqual([]);
-    for (const row of snapshot.tasks) expect(Object.keys(row).sort()).toEqual([...SNAPSHOT_TASK_FIELDS].sort());
+    for (const row of snapshot.tasks)
+      expect(Object.keys(row).sort()).toEqual([...SNAPSHOT_TASK_FIELDS].sort());
   });
 
   it("refuses a field outside the allowed list, even a harmless-looking one", () => {
     const extra = { ...snapshot, tasks: [{ ...snapshot.tasks[0], title: "年度預算" }] };
     expect(checkSnapshot(extra, names)).toContain("tasks[0] has fields outside the allowed list");
-    expect(checkSnapshot({ ...snapshot, key: {} }, names)).toContain("snapshot has fields outside the allowed list");
+    expect(checkSnapshot({ ...snapshot, key: {} }, names)).toContain(
+      "snapshot has fields outside the allowed list",
+    );
   });
 
   it("refuses ids, emails, names and free text where a code, date or fixed value belongs", () => {
     const first = snapshot.tasks[0];
-    const withRow = (over: object) => checkSnapshot({ ...snapshot, tasks: [{ ...first, ...over }] }, names);
+    const withRow = (over: object) =>
+      checkSnapshot({ ...snapshot, tasks: [{ ...first, ...over }] }, names);
     expect(withRow({ task: ID_1 })).toContain("tasks[0].task is not a task code");
     expect(withRow({ company: "康澄診所" })).toContain("tasks[0].company is not a company code");
     expect(withRow({ assignee: "林雅婷" })).toContain("tasks[0].assignee is not a person code");
-    expect(withRow({ category: "王小明專案" })).toContain("tasks[0].category is not in the fixed list");
+    expect(withRow({ category: "王小明專案" })).toContain(
+      "tasks[0].category is not in the fixed list",
+    );
     expect(withRow({ dueOn: "2026-12-20T00:00:00Z" })).toContain("tasks[0].dueOn is not a date");
-    expect(withRow({ note: "請寄到 amy@example.com" })).toContain("tasks[0].note did not pass the note check");
-    expect(withRow({ note: "請林雅婷協助" })).toContain("tasks[0].note did not pass the note check");
-    expect(withRow({ note: `見 ${ID_1}` })).toContain("contains something shaped like a database id");
+    expect(withRow({ note: "請寄到 amy@example.com" })).toContain(
+      "tasks[0].note did not pass the note check",
+    );
+    expect(withRow({ note: "請林雅婷協助" })).toContain(
+      "tasks[0].note did not pass the note check",
+    );
+    expect(withRow({ note: `見 ${ID_1}` })).toContain(
+      "contains something shaped like a database id",
+    );
   });
 
   it("gives the preview no key and no id, only the names of tasks whose note was left out", () => {
-    const preview = toPreview(built, new Map([[ID_1, "年度預算"], [ID_2, "採購合約"]]));
+    const preview = toPreview(
+      built,
+      new Map([
+        [ID_1, "年度預算"],
+        [ID_2, "採購合約"],
+      ]),
+    );
     expect(Object.keys(preview).sort()).toEqual(["excludedNoteTitles", "report", "snapshot"]);
     expect(preview.snapshot).toBe(built.snapshot);
     expect(preview.excludedNoteTitles).toEqual({ T02: "採購合約" });
     const text = JSON.stringify(preview);
-    for (const secret of [ID_1, ID_2, "3333", "4444", "年度預算"]) expect(text).not.toContain(secret);
+    for (const secret of [ID_1, ID_2, "3333", "4444", "年度預算"])
+      expect(text).not.toContain(secret);
   });
 });
 
@@ -131,7 +164,12 @@ describe("check of the AI answer", () => {
       answer([
         good,
         { task_code: "T02", type: "reminder", reason: "已久未更新。", change: null },
-        { task_code: "T01", type: "reschedule", reason: "需要更多時間。", change: { dueDate: "2026-12-31" } },
+        {
+          task_code: "T01",
+          type: "reschedule",
+          reason: "需要更多時間。",
+          change: { dueDate: "2026-12-31" },
+        },
         { task_code: "T02", type: "status", reason: "可先暫停。", change: { status: "paused" } },
       ]),
     );
@@ -141,7 +179,12 @@ describe("check of the AI answer", () => {
       suggestions: [
         good,
         { task_code: "T02", type: "reminder", reason: "已久未更新。", change: null },
-        { task_code: "T01", type: "reschedule", reason: "需要更多時間。", change: { dueDate: "2026-12-31" } },
+        {
+          task_code: "T01",
+          type: "reschedule",
+          reason: "需要更多時間。",
+          change: { dueDate: "2026-12-31" },
+        },
         { task_code: "T02", type: "status", reason: "可先暫停。", change: { status: "paused" } },
       ],
       flags: [],
@@ -156,7 +199,9 @@ describe("check of the AI answer", () => {
   it("fails the whole answer when its shape is wrong", () => {
     expect(codeOfFailure("抱歉，我無法處理")).toBe("not_json");
     expect(codeOfFailure("[]")).toBe("bad_shape");
-    expect(codeOfFailure(JSON.stringify({ summary: "好", suggestions: [], note: "x" }))).toBe("bad_shape");
+    expect(codeOfFailure(JSON.stringify({ summary: "好", suggestions: [], note: "x" }))).toBe(
+      "bad_shape",
+    );
     expect(codeOfFailure(JSON.stringify({ summary: "好" }))).toBe("bad_shape");
     expect(codeOfFailure(JSON.stringify({ summary: "好", suggestions: {} }))).toBe("bad_shape");
     expect(codeOfFailure(answer([], ""))).toBe("bad_summary");
@@ -179,10 +224,10 @@ describe("check of the AI answer", () => {
       return codeOfFailure(answer([good, item]));
     };
     expect(one({ title: "自訂標題" })).toBe("bad_suggestion");
-    expect(one({ task_id: ID_1 })).toBe("bad_suggestion");
+    expect(one({ task_id: ID_1 })).toBe("contains_database_id");
     expect(one({}, "reason")).toBe("bad_suggestion");
     expect(one({ task_code: 1 })).toBe("bad_suggestion");
-    expect(one({ task_code: ID_1 })).toBe("bad_task_code");
+    expect(one({ task_code: ID_1 })).toBe("contains_database_id");
     expect(one({ task_code: "t01" })).toBe("bad_task_code");
     expect(one({ task_code: "T99" })).toBe("unknown_task_code");
     expect(one({ type: "delete" })).toBe("bad_type");
@@ -206,7 +251,16 @@ describe("check of the AI answer", () => {
 
   it("leaves repeats and a due date before the start for the database to skip and count", () => {
     const result = check(
-      answer([good, good, { task_code: "T01", type: "reschedule", reason: "提前。", change: { dueDate: "2026-11-01" } }]),
+      answer([
+        good,
+        good,
+        {
+          task_code: "T01",
+          type: "reschedule",
+          reason: "提前。",
+          change: { dueDate: "2026-11-01" },
+        },
+      ]),
     );
     expect(result).toMatchObject({ ok: true });
     expect(result.ok && result.suggestions).toHaveLength(3);
@@ -214,15 +268,47 @@ describe("check of the AI answer", () => {
 
   it("refuses database ids and email addresses anywhere in the text", () => {
     expect(codeOfFailure(answer([], `請見 ${ID_1}`))).toBe("contains_database_id");
-    expect(codeOfFailure(answer([{ ...good, reason: `任務 ${ID_2.toUpperCase()} 逾期` }]))).toBe("contains_database_id");
-    expect(codeOfFailure(answer([{ ...good, reason: "請聯絡 amy@example.com" }]))).toBe("contains_email");
+    expect(codeOfFailure(answer([{ ...good, reason: `任務 ${ID_2.toUpperCase()} 逾期` }]))).toBe(
+      "contains_database_id",
+    );
+    expect(codeOfFailure(answer([{ ...good, reason: "請聯絡 amy@example.com" }]))).toBe(
+      "contains_email",
+    );
     expect(codeOfFailure(answer([{ ...good, reason: "完成度 @ 80% 左右" }]))).toBe("ok");
   });
 
-  it("marks a known name but still accepts the answer, and ignores one-character names", () => {
-    const result = check(answer([good, { ...good, type: "reminder", change: null, reason: "建議由林雅婷跟進。" }], "王牌任務進度正常。"));
-    expect(result).toMatchObject({ ok: true, flags: [{ where: 1, kind: "known_name" }] });
-    expect(result.ok && result.suggestions[1]?.reason).toBe("建議由林雅婷跟進。");
+  it("refuses a known name without returning it, and ignores one-character names", () => {
+    const result = check(
+      answer(
+        [good, { ...good, type: "reminder", change: null, reason: "建議由林雅婷跟進。" }],
+        "王牌任務進度正常。",
+      ),
+    );
+    expect(result).toMatchObject({ ok: false, code: "contains_known_name" });
+    expect(JSON.stringify(result)).not.toContain("林雅婷");
+    expect(check(answer([], "王牌任務進度正常。"))).toMatchObject({ ok: true, flags: [] });
+  });
+
+  it("T30 raw sensitivity takes precedence over the actual length limit and malformed JSON", () => {
+    const prefix = "文".repeat(ANALYSIS_RAW_MAX + 1);
+    expect(codeOfFailure(prefix + "林雅婷")).toBe("contains_known_name");
+    expect(codeOfFailure(prefix + "test@example.com")).toBe("contains_email");
+    expect(codeOfFailure(prefix + ID_1)).toBe("contains_database_id");
+    expect(codeOfFailure(prefix)).toBe("too_long");
+  });
+
+  it("scans nested fields, arrays and malformed text repeatedly without regex state", () => {
+    for (let repeat = 0; repeat < 3; repeat++) {
+      expect(codeOfFailure(JSON.stringify({ nested: [{ person: "林雅婷" }] }))).toBe(
+        "contains_known_name",
+      );
+      expect(codeOfFailure(`not JSON: test@example.com`)).toBe("contains_email");
+      expect(codeOfFailure(`not JSON: ${ID_1}`)).toBe("contains_database_id");
+      expect(codeOfFailure(answer([]))).toBe("ok");
+    }
+    expect(codeOfFailure('{"summary":"\\u6797\\u96c5\\u5a77","suggestions":[]}')).toBe(
+      "contains_known_name",
+    );
   });
 });
 
@@ -235,7 +321,9 @@ describe("codes in the text", () => {
       replaced: 3,
     });
     expect(neutraliseCodes("任務 T01 屬於公司 C01", codes, "T01").text).toBe("此任務屬於某間公司");
-    expect(neutraliseCodes("T02 與 T01 進度落後", codes, null).text).toBe("某項任務與某項任務進度落後");
+    expect(neutraliseCodes("T02 與 T01 進度落後", codes, null).text).toBe(
+      "某項任務與某項任務進度落後",
+    );
   });
 
   it("leave alone what only looks like a code", () => {

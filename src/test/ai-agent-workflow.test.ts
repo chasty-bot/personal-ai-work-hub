@@ -1,4 +1,4 @@
-// Stage E4-2, T01–T24. Every test here runs in memory against mocks. They show how the workflow
+// Stage E4-2, T01–T30 (including T16b and T29a/T29b). Every test here runs in memory against mocks. They show how the workflow
 // decides; they do NOT verify the real database, its procedures, row-level security, grants, the
 // real adapters or the real AI service. Those are stage E4-3 and E4-4.
 import { describe, expect, it, vi } from "vitest";
@@ -22,7 +22,7 @@ import {
   type WorkflowResult,
 } from "@/lib/ai-agent-workflow";
 import workflowSource from "@/lib/ai-agent-workflow.ts?raw";
-import { ANALYSIS_PROMPT_VERSION } from "@/lib/ai-analysis";
+import { ANALYSIS_PROMPT_VERSION, ANALYSIS_RAW_MAX } from "@/lib/ai-analysis";
 import { buildSnapshot, type SnapshotSourceTask } from "@/lib/ai-snapshot";
 
 import {
@@ -678,6 +678,136 @@ describe("analysis workflow (in-memory mocks only)", () => {
     expect(cleaned.length).toBeLessThanOrEqual(500);
     for (const s of [a, b, e]) {
       expect(only(s.repo.calls.failAgentRun).errorMessage).toMatch(/^[^@]{1,500}$/);
+    }
+  });
+});
+
+describe("raw response privacy (in-memory workflow and RPC mocks)", () => {
+  const secrets = ["林雅婷", "privacy@example.com", ID_2];
+  const safeMessage = "AI 回傳的內容包含不應出現的資料，未儲存任何建議";
+
+  const assertPrivateFailure = async (
+    rawText: string,
+    requestId: string | null,
+    repo: RepoOverrides = {},
+    expected: "failed" | "unconfirmed" = "failed",
+  ) => {
+    const s = setup({
+      answer: () =>
+        output({ rawText, providerHttpRequestId: requestId, responseId: "resp_never_saved" }),
+      repo,
+    });
+    const result = await s.run();
+    expect(result).toMatchObject({ ok: false, status: expected, mayHaveBeenCharged: true });
+    if (expected === "failed") expect(result).toMatchObject({ errorCode: "sensitive_data" });
+    expect(s.runner.calls).toHaveLength(1);
+    expect(s.repo.calls.completeAgentRun).toHaveLength(0);
+    expect(s.repo.calls.getAgentRun).toHaveLength(0);
+    const closed = only(s.repo.calls.failAgentRun);
+    expect(closed).toMatchObject({
+      status: "failed",
+      errorCode: "sensitive_data",
+      errorMessage: safeMessage,
+      rawResponse: null,
+      inputTokens: 120,
+      outputTokens: 45,
+      requestId,
+    });
+    expect(s.repo.runs.get(closed.runId)?.status).toBe(
+      expected === "failed" ? "failed" : "running",
+    );
+    for (const text of [
+      JSON.stringify(result),
+      JSON.stringify(closed),
+      JSON.stringify(s.warn.mock.calls),
+    ]) {
+      for (const secret of secrets) expect(text).not.toContain(secret);
+      expect(text).not.toContain("resp_never_saved");
+      expect(text).not.toContain(rawText);
+    }
+    if (expected === "failed") expect(s.warn).not.toHaveBeenCalled();
+    else expect(s.warn).toHaveBeenCalledTimes(1);
+    return s;
+  };
+
+  it("T25 known name in extra fields, nested arrays and malformed text blocks complete and retains billing", async () => {
+    for (const raw of [
+      JSON.stringify({ summary: "正常", suggestions: [], author: "林雅婷" }),
+      JSON.stringify({ summary: "正常", suggestions: [], extra: { rows: [{ person: "林雅婷" }] } }),
+      "不是 JSON：林雅婷",
+      '{"summary":"\\u6797\\u96c5\\u5a77","suggestions":[]}',
+    ]) {
+      await assertPrivateFailure(raw, "req_privacy_t25");
+      await assertPrivateFailure(raw, null);
+    }
+  });
+
+  it("T26 email outside structured fields blocks complete, preserves tokens and never uses response id", async () => {
+    for (const raw of [
+      JSON.stringify({
+        summary: "正常",
+        suggestions: [],
+        extra: [{ contact: "privacy@example.com" }],
+      }),
+      "不是 JSON：privacy@example.com",
+    ]) {
+      await assertPrivateFailure(raw, "req_privacy_t26");
+      await assertPrivateFailure(raw, null);
+    }
+  });
+
+  it("T27 UUID outside structured fields blocks complete and retains real HTTP request id or null", async () => {
+    for (const raw of [
+      JSON.stringify({ summary: "正常", suggestions: [], extra: { id: ID_2 } }),
+      `不是 JSON：${ID_2}`,
+    ]) {
+      await assertPrivateFailure(raw, "req_privacy_t27");
+      await assertPrivateFailure(raw, null);
+    }
+  });
+
+  it("T28 only fully validated rawText completes; allowed codes and anonymised placeholders remain safe", async () => {
+    const rawText = JSON.stringify({
+      summary: "T01、P01、C01 進度正常，[姓名] 與 [P01] 已匿名化。",
+      suggestions: [],
+    });
+    const s = setup({
+      answer: () => output({ rawText, providerHttpRequestId: "req_privacy_t28" }),
+    });
+    const result = await s.run();
+    expect(result).toMatchObject({ ok: true, status: "success", flags: [] });
+    expect(only(s.repo.calls.completeAgentRun)).toMatchObject({
+      rawResponse: rawText,
+      requestId: "req_privacy_t28",
+      inputTokens: 120,
+      outputTokens: 45,
+    });
+    expect(s.repo.calls.failAgentRun).toHaveLength(0);
+    expect(s.warn).not.toHaveBeenCalled();
+    for (const secret of secrets) expect(JSON.stringify(result)).not.toContain(secret);
+  });
+
+  it("T29a fail throws: unconfirmed, one fail call, no sensitive provider or exception text in outputs", async () => {
+    for (const error of [
+      new RepoDatabaseError("42501"),
+      new Error(`林雅婷 privacy@example.com ${ID_2}`),
+    ]) {
+      await assertPrivateFailure("不是 JSON：林雅婷", null, { fail: throws(error) }, "unconfirmed");
+    }
+  });
+
+  it("T29b fail returns false: unconfirmed, one fail call, rawResponse null and billing retained", async () => {
+    await assertPrivateFailure(
+      "不是 JSON：privacy@example.com",
+      "req_privacy_t29",
+      { fail: () => false },
+      "unconfirmed",
+    );
+  });
+
+  it("T30 oversized sensitive rawText is sensitive_data, complete zero and fail once", async () => {
+    for (const secret of secrets) {
+      await assertPrivateFailure("文".repeat(ANALYSIS_RAW_MAX + 1) + secret, "req_privacy_t30");
     }
   });
 });

@@ -148,7 +148,11 @@ const RUNNER_CODES: Record<AiRunnerErrorCode, WorkflowErrorCode> = {
   provider_error: "provider_error",
 };
 
-const SENSITIVE: readonly AnalysisFailureCode[] = ["contains_database_id", "contains_email"];
+const SENSITIVE: readonly AnalysisFailureCode[] = [
+  "contains_database_id",
+  "contains_email",
+  "contains_known_name",
+];
 
 /**
  * Applied to every message saved with a run, whatever its source: database ids and email
