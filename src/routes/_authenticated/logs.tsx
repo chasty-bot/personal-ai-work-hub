@@ -16,7 +16,7 @@ import { useAppData } from "@/lib/store";
 import { formatDateTime } from "@/lib/task-rules";
 import { LOG_ACTION_LABELS, type LogAction } from "@/lib/types";
 
-export const Route = createFileRoute("/logs")({
+export const Route = createFileRoute("/_authenticated/logs")({
   head: () => pageHead("執行紀錄", "保留 AI 建議、核准結果與執行結果的完整紀錄。"),
   component: LogsPage,
 });

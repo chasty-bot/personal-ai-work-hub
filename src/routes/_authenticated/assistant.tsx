@@ -8,7 +8,7 @@ import { pageHead } from "@/lib/head";
 import { useAppData } from "@/lib/store";
 import { daysOverdue, formatDate, getTaskStats, isOverdue, isTodayTask, rankOpenTasks } from "@/lib/task-rules";
 
-export const Route = createFileRoute("/assistant")({
+export const Route = createFileRoute("/_authenticated/assistant")({
   head: () => pageHead("AI 助理", "今日工作摘要、逾期提醒與工作優先順序建議。"),
   component: AssistantPage,
 });

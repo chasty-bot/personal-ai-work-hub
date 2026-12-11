@@ -1,145 +1,186 @@
-// The single data layer. Pages read and write only through useAppData(), so replacing this
-// in-memory store with Supabase queries later does not touch the pages.
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+// The single data layer. Pages read and write only through useAppData(); the database calls
+// themselves live in data-access.ts and access is enforced by row-level security.
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { toast } from "sonner";
+
+import { lovable } from "@/integrations/lovable-client";
+import {
+  decideSuggestionRpc,
+  deleteMemberRow,
+  deletePositionRow,
+  deleteTaskRow,
+  describeError,
+  insertPosition,
+  insertTask,
+  loadAppState,
+  saveMember,
+  setPositionPermissions,
+  updateTaskRow,
+  type AppState,
+} from "./data-access";
 import { notifyN8n } from "./integrations/n8n";
 import { can as canDo } from "./permissions";
-import { createSeed, toDateKey, type AppState } from "./seed";
-import { describeChange } from "./task-rules";
-import type { LogEntry, Member, MemberInput, PermissionKey, TaskInput } from "./types";
+import { toDateKey } from "./task-rules";
+import type { Member, MemberInput, PermissionKey, TaskInput } from "./types";
 
 export interface AppData extends AppState {
   /** yyyy-MM-dd in the viewer's timezone */
   today: string;
   currentUser: Member | undefined;
+  /** Shapes the screen only; the database enforces the same rule on every read and write. */
   can: (key: PermissionKey) => boolean;
-  setCurrentUser: (id: string) => void;
-  addTask: (input: TaskInput) => void;
-  updateTask: (id: string, input: TaskInput) => void;
-  deleteTask: (id: string) => void;
-  addMember: (input: MemberInput) => void;
-  updateMember: (id: string, input: MemberInput) => void;
-  deleteMember: (id: string) => void;
-  addPosition: (name: string) => void;
-  deletePosition: (id: string) => void;
-  togglePermission: (positionId: string, key: PermissionKey) => void;
-  decideSuggestion: (id: string, approve: boolean) => void;
+  /** True while a change is being saved. */
+  saving: boolean;
+  // Every write resolves to true when saved; on failure it shows an error message and resolves to false.
+  addTask: (input: TaskInput) => Promise<boolean>;
+  updateTask: (id: string, input: TaskInput) => Promise<boolean>;
+  deleteTask: (id: string) => Promise<boolean>;
+  addMember: (input: MemberInput) => Promise<boolean>;
+  updateMember: (id: string, input: MemberInput) => Promise<boolean>;
+  deleteMember: (id: string) => Promise<boolean>;
+  addPosition: (name: string) => Promise<boolean>;
+  deletePosition: (id: string) => Promise<boolean>;
+  togglePermission: (positionId: string, key: PermissionKey) => Promise<boolean>;
+  /** Resolves to the recorded result, or null when the decision was refused. */
+  decideSuggestion: (id: string, approve: boolean) => Promise<string | null>;
+}
+
+export type AppDataStatus = "loading" | "ready" | "error" | "no-access";
+
+interface StatusValue {
+  status: AppDataStatus;
+  retry: () => void;
 }
 
 const AppDataContext = createContext<AppData | null>(null);
+const AppDataStatusContext = createContext<StatusValue>({ status: "loading", retry: () => undefined });
+
+const QUERY_KEY = "app-data";
 
 export function AppDataProvider({ children }: { children: ReactNode }) {
-  // Seeded after mount: the demo data depends on the viewer's local date, which the server cannot know.
-  const [state, setState] = useState<AppState | null>(null);
+  const { data: session } = lovable.auth.useSession();
+  const userId = session?.user.id;
+  const queryClient = useQueryClient();
+  // Set after mount: "today" depends on the viewer's timezone, which the server cannot know.
   const [today, setToday] = useState("");
+  const [pending, setPending] = useState(0);
 
   useEffect(() => {
-    const now = new Date();
-    setToday(toDateKey(now));
-    setState(createSeed(now));
+    setToday(toDateKey(new Date()));
   }, []);
 
+  const query = useQuery({
+    queryKey: [QUERY_KEY, userId],
+    queryFn: loadAppState,
+    enabled: userId !== undefined,
+    staleTime: 30_000,
+    retry: 1,
+  });
+  const state = query.data;
+
+  const run = useCallback(
+    async <T,>(action: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false }> => {
+      setPending((n) => n + 1);
+      try {
+        const value = await action();
+        await queryClient.invalidateQueries({ queryKey: [QUERY_KEY] });
+        return { ok: true, value };
+      } catch (error) {
+        toast.error(describeError(error));
+        // Refresh anyway: the refusal often means the screen was out of date.
+        void queryClient.invalidateQueries({ queryKey: [QUERY_KEY] });
+        return { ok: false };
+      } finally {
+        setPending((n) => n - 1);
+      }
+    },
+    [queryClient],
+  );
+
   const value = useMemo<AppData | null>(() => {
-    if (!state) return null;
-    const update = (fn: (s: AppState) => AppState) => setState((s) => (s ? fn(s) : s));
+    if (!state || today === "") return null;
     const currentUser = state.members.find((m) => m.id === state.currentUserId);
+    const now = () => new Date().toISOString();
+    const ok = async (action: () => Promise<unknown>) => (await run(action)).ok;
 
     return {
       ...state,
       today,
       currentUser,
+      saving: pending > 0,
       can: (key) => canDo(currentUser, state.positions, key),
-      setCurrentUser: (id) => update((s) => ({ ...s, currentUserId: id })),
 
-      addTask: (input) => {
-        const task = { ...input, id: crypto.randomUUID() };
-        update((s) => ({ ...s, tasks: [task, ...s.tasks] }));
-        void notifyN8n({ event: "task.created", occurredAt: new Date().toISOString(), data: task });
-      },
-      updateTask: (id, input) => {
-        update((s) => ({ ...s, tasks: s.tasks.map((t) => (t.id === id ? { ...input, id } : t)) }));
-        void notifyN8n({ event: "task.updated", occurredAt: new Date().toISOString(), data: { id, ...input } });
-      },
-      deleteTask: (id) => {
-        update((s) => ({ ...s, tasks: s.tasks.filter((t) => t.id !== id) }));
-        void notifyN8n({ event: "task.deleted", occurredAt: new Date().toISOString(), data: { id } });
-      },
+      addTask: (input) =>
+        ok(async () => {
+          const id = await insertTask(input);
+          void notifyN8n({ event: "task.created", occurredAt: now(), data: { id, ...input } });
+        }),
+      updateTask: (id, input) =>
+        ok(async () => {
+          await updateTaskRow(id, input);
+          void notifyN8n({ event: "task.updated", occurredAt: now(), data: { id, ...input } });
+        }),
+      deleteTask: (id) =>
+        ok(async () => {
+          await deleteTaskRow(id);
+          void notifyN8n({ event: "task.deleted", occurredAt: now(), data: { id } });
+        }),
 
-      addMember: (input) => {
-        const member = { ...input, id: crypto.randomUUID() };
-        update((s) => ({ ...s, members: [...s.members, member] }));
-      },
-      updateMember: (id, input) =>
-        update((s) => ({ ...s, members: s.members.map((m) => (m.id === id ? { ...input, id } : m)) })),
-      deleteMember: (id) => update((s) => ({ ...s, members: s.members.filter((m) => m.id !== id) })),
+      addMember: (input) => ok(() => saveMember(null, input)),
+      updateMember: (id, input) => ok(() => saveMember(id, input)),
+      deleteMember: (id) => ok(() => deleteMemberRow(id)),
 
-      addPosition: (name) => {
-        const position = { id: crypto.randomUUID(), name, permissions: [] };
-        update((s) => ({ ...s, positions: [...s.positions, position] }));
-      },
-      deletePosition: (id) =>
-        update((s) => ({ ...s, positions: s.positions.filter((p) => p.id !== id) })),
+      addPosition: (name) => ok(() => insertPosition(name)),
+      deletePosition: (id) => ok(() => deletePositionRow(id)),
       togglePermission: (positionId, key) =>
-        update((s) => ({
-          ...s,
-          positions: s.positions.map((p) =>
-            p.id !== positionId
-              ? p
-              : {
-                  ...p,
-                  permissions: p.permissions.includes(key)
-                    ? p.permissions.filter((k) => k !== key)
-                    : [...p.permissions, key],
-                },
-          ),
-        })),
+        ok(async () => {
+          const position = state.positions.find((p) => p.id === positionId);
+          if (!position) return;
+          const permissions = position.permissions.includes(key)
+            ? position.permissions.filter((k) => k !== key)
+            : [...position.permissions, key];
+          await setPositionPermissions(positionId, permissions);
+        }),
 
-      decideSuggestion: (id, approve) => {
-        const suggestion = state.suggestions.find((s) => s.id === id);
-        if (!suggestion || suggestion.status !== "pending") return;
-        const now = new Date().toISOString();
-        const actor = currentUser?.name ?? "未知";
-        const change = suggestion.change;
-        const task = state.tasks.find((t) => t.id === suggestion.taskId);
-        const applies = approve && change !== null && task !== undefined;
-        const result = !approve
-          ? "已拒絕，未執行任何變更"
-          : applies
-            ? `已套用：${describeChange(change)}`
-            : "已核准；尚未串接自動執行，請手動處理";
-        const log: LogEntry = {
-          id: crypto.randomUUID(),
-          time: now,
-          suggestionId: id,
-          title: suggestion.title,
-          action: approve ? "approved" : "rejected",
-          actor,
-          result,
-        };
-        update((s) => ({
-          ...s,
-          suggestions: s.suggestions.map((x) =>
-            x.id === id
-              ? { ...x, status: approve ? "approved" : "rejected", decidedBy: actor, decidedAt: now }
-              : x,
-          ),
-          tasks: applies ? s.tasks.map((t) => (t.id === task.id ? { ...t, ...change } : t)) : s.tasks,
-          logs: [log, ...s.logs],
-        }));
-        void notifyN8n({
-          event: approve ? "suggestion.approved" : "suggestion.rejected",
-          occurredAt: now,
-          data: { suggestionId: id },
+      decideSuggestion: async (id, approve) => {
+        const outcome = await run(async () => {
+          const result = await decideSuggestionRpc(id, approve);
+          void notifyN8n({
+            event: approve ? "suggestion.approved" : "suggestion.rejected",
+            occurredAt: now(),
+            data: { suggestionId: id },
+          });
+          return result;
         });
+        return outcome.ok ? outcome.value : null;
       },
     };
-  }, [state, today]);
+  }, [state, today, pending, run]);
 
-  return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
+  const status = useMemo<StatusValue>(() => {
+    const retry = () => void query.refetch();
+    if (query.isError && state === undefined) return { status: "error", retry };
+    if (state === null) return { status: "no-access", retry };
+    if (value) return { status: "ready", retry };
+    return { status: "loading", retry };
+  }, [query, state, value]);
+
+  return (
+    <AppDataStatusContext.Provider value={status}>
+      <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>
+    </AppDataStatusContext.Provider>
+  );
 }
 
 /** Null until the data has loaded. */
 export function useAppDataOptional(): AppData | null {
   return useContext(AppDataContext);
+}
+
+/** Loading, ready, failed, or signed in without access. */
+export function useAppDataStatus(): StatusValue {
+  return useContext(AppDataStatusContext);
 }
 
 /** For pages: the shell renders them only once data is ready. */

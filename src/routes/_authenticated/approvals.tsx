@@ -12,13 +12,13 @@ import { useAppData } from "@/lib/store";
 import { describeChange, formatDateTime } from "@/lib/task-rules";
 import { SUGGESTION_TYPE_LABELS, type AiSuggestion } from "@/lib/types";
 
-export const Route = createFileRoute("/approvals")({
+export const Route = createFileRoute("/_authenticated/approvals")({
   head: () => pageHead("AI 核准中心", "檢視 AI 提出的建議，由管理者選擇核准或拒絕。"),
   component: ApprovalsPage,
 });
 
 function SuggestionCard({ suggestion }: { suggestion: AiSuggestion }) {
-  const { tasks, can, decideSuggestion } = useAppData();
+  const { tasks, can, saving, decideSuggestion } = useAppData();
   const canApprove = can("ai_approve");
   const task = tasks.find((t) => t.id === suggestion.taskId);
   const pending = suggestion.status === "pending";
@@ -56,10 +56,11 @@ function SuggestionCard({ suggestion }: { suggestion: AiSuggestion }) {
           <div className="mt-4 flex gap-2">
             <Button
               size="sm"
-              disabled={!canApprove}
+              disabled={!canApprove || saving}
               onClick={() => {
-                decideSuggestion(suggestion.id, true);
-                toast.success("已核准建議");
+                void decideSuggestion(suggestion.id, true).then((result) => {
+                  if (result !== null) toast.success("已核准建議", { description: result });
+                });
               }}
             >
               <Check className="h-4 w-4" />
@@ -68,10 +69,11 @@ function SuggestionCard({ suggestion }: { suggestion: AiSuggestion }) {
             <Button
               size="sm"
               variant="outline"
-              disabled={!canApprove}
+              disabled={!canApprove || saving}
               onClick={() => {
-                decideSuggestion(suggestion.id, false);
-                toast("已拒絕建議");
+                void decideSuggestion(suggestion.id, false).then((result) => {
+                  if (result !== null) toast("已拒絕建議");
+                });
               }}
             >
               <X className="h-4 w-4" />

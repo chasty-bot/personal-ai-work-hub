@@ -79,6 +79,7 @@ describe("permissions", () => {
     role: "user",
     positionId: "p",
     active: true,
+    companyIds: [],
     ...over,
   });
 

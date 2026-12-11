@@ -35,7 +35,7 @@ import {
 } from "@/lib/types";
 
 export function TaskFormDialog({ task, onClose }: { task: Task | null; onClose: () => void }) {
-  const { companies, members, currentUserId, today, addTask, updateTask } = useAppData();
+  const { companies, members, currentUserId, today, saving, addTask, updateTask } = useAppData();
   const [form, setForm] = useState<TaskInput>(() => {
     if (task) {
       const { id: _id, ...rest } = task;
@@ -59,7 +59,7 @@ export function TaskFormDialog({ task, onClose }: { task: Task | null; onClose: 
 
   const assignees = members.filter((m) => m.active || m.id === form.assigneeId);
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
     const input = { ...form, title: form.title.trim() };
     const message = validateTaskInput(input);
@@ -67,13 +67,10 @@ export function TaskFormDialog({ task, onClose }: { task: Task | null; onClose: 
       setError(message);
       return;
     }
-    if (task) {
-      updateTask(task.id, input);
-      toast.success("任務已更新");
-    } else {
-      addTask(input);
-      toast.success("任務已新增");
-    }
+    setError(null);
+    const saved = task ? await updateTask(task.id, input) : await addTask(input);
+    if (!saved) return;
+    toast.success(task ? "任務已更新" : "任務已新增");
     onClose();
   };
 
@@ -84,7 +81,7 @@ export function TaskFormDialog({ task, onClose }: { task: Task | null; onClose: 
           <DialogTitle>{task ? "編輯任務" : "新增任務"}</DialogTitle>
           <DialogDescription>填寫任務內容後儲存。</DialogDescription>
         </DialogHeader>
-        <form onSubmit={submit} className="grid gap-4">
+        <form onSubmit={(e) => void submit(e)} className="grid gap-4">
           <div className="grid gap-1.5">
             <Label htmlFor="task-title">任務名稱</Label>
             <Input
@@ -209,7 +206,9 @@ export function TaskFormDialog({ task, onClose }: { task: Task | null; onClose: 
             <Button type="button" variant="outline" onClick={onClose}>
               取消
             </Button>
-            <Button type="submit">儲存</Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? "儲存中…" : "儲存"}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

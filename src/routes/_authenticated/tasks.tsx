@@ -54,7 +54,7 @@ const searchSchema = z.object({
   scope: z.string().optional(),
 });
 
-export const Route = createFileRoute("/tasks")({
+export const Route = createFileRoute("/_authenticated/tasks")({
   validateSearch: searchSchema,
   head: () => pageHead("任務管理", "新增、編輯、刪除與篩選各公司及診所的行政任務。"),
   component: TasksPage,
@@ -292,11 +292,13 @@ function TasksPage() {
             <AlertDialogCancel>取消</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
-                if (deleting) {
-                  deleteTask(deleting.id);
-                  toast.success("任務已刪除");
-                }
+                const target = deleting;
                 setDeleting(null);
+                if (target) {
+                  void deleteTask(target.id).then((ok) => {
+                    if (ok) toast.success("任務已刪除");
+                  });
+                }
               }}
             >
               刪除

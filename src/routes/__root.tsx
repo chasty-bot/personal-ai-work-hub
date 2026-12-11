@@ -8,29 +8,39 @@ import {
   Scripts,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
+import { AuthSessionProvider } from "@lovable.dev/lovable-auth-js";
+import { createServerFn } from "@tanstack/react-start";
 import { useEffect, type ReactNode } from "react";
+
+import { lovable } from "@/integrations/lovable-client";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
-import { AppShell } from "../components/app-shell";
 import { Toaster } from "../components/ui/sonner";
-import { AppDataProvider } from "../lib/store";
+
+const getClientSessionFn = createServerFn({ method: "GET" }).handler(async () => {
+  const { getRequest, setResponseHeader } = await import("@tanstack/react-start/server");
+  const { lovable: lovableServer } = await import("@/integrations/lovable.server");
+  setResponseHeader("Cache-Control", "private, no-store");
+  const request = getRequest();
+  return request ? lovableServer.auth.getClientSession({ request }) : null;
+});
 
 function NotFoundComponent() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="max-w-md text-center">
         <h1 className="text-7xl font-bold text-foreground">404</h1>
-        <h2 className="mt-4 text-xl font-semibold text-foreground">Page not found</h2>
+        <h2 className="mt-4 text-xl font-semibold text-foreground">找不到頁面</h2>
         <p className="mt-2 text-sm text-muted-foreground">
-          The page you're looking for doesn't exist or has been moved.
+          您要找的頁面不存在或已被移動。
         </p>
         <div className="mt-6">
           <Link
             to="/"
             className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
           >
-            Go home
+            回到首頁
           </Link>
         </div>
       </div>
@@ -77,6 +87,14 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
 }
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+  headers: () => ({ "Cache-Control": "private, no-store" }),
+  // A failed session read falls back to signed out instead of taking every page down.
+  beforeLoad: async () => ({
+    session: await getClientSessionFn().catch((error) => {
+      console.error("Failed to load the session", error);
+      return null;
+    }),
+  }),
   head: () => ({
     // Replace these placeholders with the app's name and description when first building the app.
     // Each content route, / included, must still set its own head(). Never add og:image or
@@ -126,16 +144,14 @@ function RootShell({ children }: { children: ReactNode }) {
 }
 
 function RootComponent() {
-  const { queryClient } = Route.useRouteContext();
+  const { queryClient, session } = Route.useRouteContext();
 
   return (
     <QueryClientProvider client={queryClient}>
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <AppDataProvider>
-        <AppShell>
-          <Outlet />
-        </AppShell>
-      </AppDataProvider>
+      <AuthSessionProvider client={lovable.auth} session={session}>
+        <Outlet />
+      </AuthSessionProvider>
       <Toaster position="top-center" />
     </QueryClientProvider>
   );

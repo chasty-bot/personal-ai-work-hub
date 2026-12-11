@@ -56,6 +56,8 @@ export interface Member {
   role: MemberRole;
   positionId: string;
   active: boolean;
+  /** Companies this person may access. Admins can access every company regardless. */
+  companyIds: string[];
 }
 
 export interface Task {

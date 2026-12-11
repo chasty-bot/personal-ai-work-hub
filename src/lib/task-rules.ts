@@ -1,3 +1,5 @@
+import { format } from "date-fns";
+
 import type { Priority, Task, TaskChange, TaskInput } from "./types";
 import { PRIORITY_LABELS, STATUS_LABELS } from "./types";
 
@@ -81,4 +83,9 @@ export function formatDateTime(iso: string): string {
   const d = new Date(iso);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** yyyy-MM-dd in the local timezone. */
+export function toDateKey(date: Date): string {
+  return format(date, "yyyy-MM-dd");
 }

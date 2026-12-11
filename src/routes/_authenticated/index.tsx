@@ -11,7 +11,7 @@ import { pageHead } from "@/lib/head";
 import { useAppData } from "@/lib/store";
 import { formatDate, getTaskStats, isOverdue, isTodayTask } from "@/lib/task-rules";
 
-export const Route = createFileRoute("/")({
+export const Route = createFileRoute("/_authenticated/")({
   head: () => pageHead("Dashboard", "今日任務、待處理、進行中、已逾期任務與完成率總覽。"),
   component: Index,
 });
