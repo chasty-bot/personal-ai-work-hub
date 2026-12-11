@@ -1,5 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { AlarmClock, BarChart3, Info, ListOrdered, PlugZap, Sparkles, TriangleAlert, Users } from "lucide-react";
+import {
+  AlarmClock,
+  BarChart3,
+  Info,
+  ListOrdered,
+  PlugZap,
+  ShieldCheck,
+  Sparkles,
+  TriangleAlert,
+  Users,
+} from "lucide-react";
 import { useState } from "react";
 
 import { PriorityBadge, ToneBadge } from "@/components/badges";
@@ -7,6 +17,7 @@ import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { AiConnectionResult } from "@/lib/ai-connection";
+import { NOTE_EXCLUSION_LABELS, type BuiltSnapshot } from "@/lib/ai-snapshot";
 import { pageHead } from "@/lib/head";
 import { useAppData } from "@/lib/store";
 import {
@@ -24,7 +35,7 @@ import {
   isTodayTask,
   rankOpenTasks,
 } from "@/lib/task-rules";
-import { ALERT_LABELS, type AlertKind } from "@/lib/types";
+import { ALERT_LABELS, PRIORITY_LABELS, STATUS_LABELS, type AlertKind } from "@/lib/types";
 
 const ALERT_TONES: Record<AlertKind, "danger" | "warning" | "muted"> = {
   overdue: "danger",
@@ -70,6 +81,7 @@ function AssistantPage() {
       </p>
 
       {can("ai_analyze") ? <AiConnectionTest /> : null}
+      {can("ai_analyze") ? <SnapshotPreview /> : null}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card className="min-w-0 shadow-(--shadow-card) lg:col-span-2">
@@ -362,6 +374,107 @@ function AiConnectionTest() {
               </>
             ) : null}
           </dl>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Stage B: shows exactly what AI analysis would receive. Runs on the button and calls no AI. */
+function SnapshotPreview() {
+  const { previewAiSnapshot, tasks } = useAppData();
+  const [running, setRunning] = useState(false);
+  const [built, setBuilt] = useState<BuiltSnapshot | null>(null);
+
+  const run = async () => {
+    setRunning(true);
+    setBuilt(await previewAiSnapshot());
+    setRunning(false);
+  };
+  const title = (code: string) => {
+    const id = built?.key.tasks[code];
+    return tasks.find((t) => t.id === id)?.title ?? "—";
+  };
+  const excluded = new Map(built?.report.notesExcluded.map((n) => [n.task, n.reason]));
+
+  return (
+    <Card className="mb-6 min-w-0 shadow-(--shadow-card)">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <ShieldCheck className="h-4 w-4 text-primary" />
+          AI 分析資料預覽
+        </CardTitle>
+        <CardDescription>
+          檢查之後 AI 分析會收到哪些資料。這裡只整理資料，不會呼叫 AI，也不使用 AI 點數。公司、人員與任務都換成每次重新產生的代號；任務名稱、姓名、電子郵件不會送出，備註通過檢查才會納入。
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <Button variant="outline" onClick={() => void run()} disabled={running}>
+          {running ? "整理中…" : "產生資料預覽"}
+        </Button>
+        {built ? (
+          <div className="space-y-4" aria-live="polite">
+            <p className="text-sm">
+              讀取 <strong>{built.report.tasksRead}</strong> 項任務，納入{" "}
+              <strong>{built.report.tasksIncluded}</strong> 項（略過 {built.report.tasksSkippedOldDone} 項超過{" "}
+              {built.snapshot.doneWindowDays} 天沒有變動的已完成任務
+              {built.report.tasksSkippedOther > 0 ? `、${built.report.tasksSkippedOther} 項資料不完整或超出上限` : ""}
+              ）。備註：納入 <strong>{built.report.notesIncluded}</strong> 則、排除{" "}
+              <strong>{built.report.notesExcluded.length}</strong> 則、未填 {built.report.notesEmpty} 則。
+            </p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="border-b text-xs text-muted-foreground">
+                  <tr>
+                    <th className={th}>任務代號</th>
+                    <th className={th}>對應任務（不會送出）</th>
+                    <th className={th}>公司</th>
+                    <th className={th}>負責人</th>
+                    <th className={th}>分類</th>
+                    <th className={th}>狀態</th>
+                    <th className={th}>優先</th>
+                    <th className={th}>截止</th>
+                    <th className={th}>備註</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {built.snapshot.tasks.map((t) => {
+                    const reason = excluded.get(t.task);
+                    return (
+                      <tr key={t.task}>
+                        <td className={`${td} font-mono`}>{t.task}</td>
+                        <td className="max-w-56 truncate px-3 py-2.5 text-muted-foreground">{title(t.task)}</td>
+                        <td className={`${td} font-mono`}>{t.company}</td>
+                        <td className={`${td} font-mono`}>{t.assignee ?? "未指派"}</td>
+                        <td className={td}>{t.category}</td>
+                        <td className={td}>{STATUS_LABELS[t.status]}</td>
+                        <td className={td}>{PRIORITY_LABELS[t.priority]}</td>
+                        <td className={td}>{t.dueOn}</td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          {t.note !== null ? (
+                            "已納入"
+                          ) : reason ? (
+                            <span className="text-destructive">已排除：{NOTE_EXCLUSION_LABELS[reason]}</span>
+                          ) : (
+                            <span className="text-muted-foreground">未填</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              完成日期一律留空：系統目前沒有記錄任務完成的時間，「最後更新日期」不代表完成日期。備註檢查無法辨識沒有稱謂、也不在人員名單內的姓名，請勿在備註填寫病患或個人資料。
+            </p>
+            <details className="text-sm">
+              <summary className="cursor-pointer font-medium">查看實際會送出的完整內容</summary>
+              <pre className="mt-2 max-h-96 overflow-auto rounded-md border bg-muted p-3 text-xs">
+                {JSON.stringify(built.snapshot, null, 2)}
+              </pre>
+            </details>
+          </div>
         ) : null}
       </CardContent>
     </Card>

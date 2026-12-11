@@ -6,8 +6,12 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { toast } from "sonner";
 
 import { lovable } from "@/integrations/lovable-client";
-import { testAiConnection as testAiConnectionFn } from "./ai-agent.functions";
+import {
+  previewAnalysisSnapshot as previewAnalysisSnapshotFn,
+  testAiConnection as testAiConnectionFn,
+} from "./ai-agent.functions";
 import type { AiConnectionResult } from "./ai-connection";
+import type { SnapshotPreviewResult } from "./ai-snapshot";
 import {
   decideSuggestionRpc,
   deleteMemberRow,
@@ -52,6 +56,11 @@ export interface AppData extends AppState {
    * Resolves to null when the request itself could not be made.
    */
   testAiConnection: () => Promise<AiConnectionResult | null>;
+  /**
+   * Builds the de-identified data AI analysis would receive, without calling AI.
+   * Resolves to null (after an error message) when it could not be built.
+   */
+  previewAiSnapshot: () => Promise<Extract<SnapshotPreviewResult, { ok: true }> | null>;
 }
 
 export type AppDataStatus = "loading" | "ready" | "error" | "no-access";
@@ -74,6 +83,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [today, setToday] = useState("");
   const [pending, setPending] = useState(0);
   const callAiTest = useServerFn(testAiConnectionFn);
+  const callSnapshotPreview = useServerFn(previewAnalysisSnapshotFn);
 
   useEffect(() => {
     setToday(toDateKey(new Date()));
@@ -179,8 +189,23 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
           setPending((n) => n - 1);
         }
       },
+
+      previewAiSnapshot: async () => {
+        setPending((n) => n + 1);
+        try {
+          const result = await callSnapshotPreview();
+          if (result.ok) return result;
+          toast.error(result.message);
+          return null;
+        } catch (error) {
+          toast.error(describeError(error));
+          return null;
+        } finally {
+          setPending((n) => n - 1);
+        }
+      },
     };
-  }, [state, today, pending, run, callAiTest]);
+  }, [state, today, pending, run, callAiTest, callSnapshotPreview]);
 
   const status = useMemo<StatusValue>(() => {
     const retry = () => void query.refetch();

@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { describeAiFailure, type AiConnectionResult } from "./ai-connection";
+import type { SnapshotPreviewResult } from "./ai-snapshot";
 
 /**
  * Stage A connection test. Takes no input from the browser: the text sent to AI is fixed and
@@ -22,4 +23,24 @@ export const testAiConnection = createServerFn({ method: "POST" })
       };
     }
     return runConnectionTest();
+  });
+
+/**
+ * Stage B preview of the data AI analysis would receive. Calls no AI. Takes no input: the rows
+ * come from the caller's own database access and the codes are made on the server.
+ */
+export const previewAnalysisSnapshot = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }): Promise<SnapshotPreviewResult> => {
+    const { mayRunAnalysis } = await import("./ai-agent.server");
+    if (!(await mayRunAnalysis(context.supabase))) {
+      return { ok: false, message: describeAiFailure("not_allowed", false) };
+    }
+    try {
+      const { loadSnapshotForCaller } = await import("./ai-snapshot.server");
+      return { ok: true, ...(await loadSnapshotForCaller(context.supabase)) };
+    } catch (error) {
+      console.error("[ai] snapshot preview failed", error instanceof Error ? error.message : "unknown error");
+      return { ok: false, message: "無法讀取任務資料，請稍後再試" };
+    }
   });

@@ -6,8 +6,8 @@
   - [x] C/D rule-based progress, warnings and workload on the AI 助理 page.
   - [x] Workload includes all assigned task statuses and visible members with zero tasks; verified against live assignments.
   - [x] A server-side AI connection: separate 執行 AI 分析 permission, connection test on AI 助理, one live call verified.
-  - Next is B; waits on the user confirming stage A.
-  - [ ] B safe task snapshot (names as codes, no emails).
+  - [x] B safe task snapshot: codes for tasks, companies and people, checked notes, preview on AI 助理; no AI call.
+  - Next is E; waits on the user confirming stage B.
   - [ ] E AI suggestions: `agent_runs` table and `propose_suggestions` function.
   - [ ] F verify approval flow with AI suggestions.
   - [ ] G "開始分析" button, saved summary, run history.
