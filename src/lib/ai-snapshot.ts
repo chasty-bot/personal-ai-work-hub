@@ -116,9 +116,30 @@ export interface SnapshotTask {
 
 export interface AnalysisSnapshot {
   generatedOn: string;
-  doneWindowDays: number;
+  /** Finished tasks are included only when their last change of any kind is within this many days. */
+  doneIncludedIfChangedWithinDays: number;
   tasks: SnapshotTask[];
 }
+
+/**
+ * The only fields AI analysis may receive. `buildSnapshot` writes exactly these and
+ * `checkSnapshot` refuses anything else, so a new field cannot reach AI by accident.
+ */
+export const SNAPSHOT_FIELDS = ["generatedOn", "doneIncludedIfChangedWithinDays", "tasks"] as const;
+export const SNAPSHOT_TASK_FIELDS = [
+  "task",
+  "company",
+  "assignee",
+  "category",
+  "status",
+  "priority",
+  "createdOn",
+  "startOn",
+  "dueOn",
+  "updatedOn",
+  "completedOn",
+  "note",
+] as const satisfies readonly (keyof SnapshotTask)[];
 
 /** Code → database id. Made and kept on the server for one run; never accepted from the browser. */
 export interface SnapshotKey {
@@ -145,7 +166,27 @@ export interface BuiltSnapshot {
   report: SnapshotReport;
 }
 
-export type SnapshotPreviewResult = ({ ok: true } & BuiltSnapshot) | { ok: false; message: string };
+/**
+ * What the browser gets for the preview: the data as AI would receive it and the report.
+ * No code-to-id key. Task names are given only for tasks whose note was left out, as plain text.
+ */
+export interface SnapshotPreview {
+  snapshot: AnalysisSnapshot;
+  report: SnapshotReport;
+  excludedNoteTitles: Record<string, string>;
+}
+
+export type SnapshotPreviewResult = ({ ok: true } & SnapshotPreview) | { ok: false; message: string };
+
+/** `titleOf` maps a database task id to its name; only the names of excluded-note tasks are used. */
+export function toPreview(built: BuiltSnapshot, titleOf: ReadonlyMap<string, string>): SnapshotPreview {
+  const excludedNoteTitles: Record<string, string> = {};
+  for (const { task } of built.report.notesExcluded) {
+    const id = built.key.tasks[task];
+    excludedNoteTitles[task] = (id ? titleOf.get(id) : undefined) ?? "—";
+  }
+  return { snapshot: built.snapshot, report: built.report, excludedNoteTitles };
+}
 
 /** Calendar date (yyyy-MM-dd) of a moment in the snapshot's time zone. */
 export function dateInZone(moment: string | Date, timeZone: string = SNAPSHOT_TIME_ZONE): string {
@@ -264,8 +305,72 @@ export function buildSnapshot(
   report.tasksIncluded = rows.length;
 
   return {
-    snapshot: { generatedOn: today, doneWindowDays: SNAPSHOT_DONE_WINDOW_DAYS, tasks: rows },
+    snapshot: { generatedOn: today, doneIncludedIfChangedWithinDays: SNAPSHOT_DONE_WINDOW_DAYS, tasks: rows },
     key: { tasks: tasks.key, companies: companies.key, people: people.key },
     report,
   };
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const DATABASE_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+function sameKeys(value: object, allowed: readonly string[]): boolean {
+  const keys = Object.keys(value);
+  return keys.length === allowed.length && allowed.every((k) => keys.includes(k));
+}
+
+/**
+ * Last check before anything is sent to AI or shown as "what AI would receive". Works from the
+ * allowed field list and each field's fixed form, not from a search for bad words: a value passes
+ * only when it is a code, a date, a value from a fixed list, or a note that passes `checkNote`.
+ * Returns the problems found; an empty list means the data may be sent.
+ */
+export function checkSnapshot(value: unknown, knownNames: readonly string[]): string[] {
+  const problems: string[] = [];
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return ["snapshot is not an object"];
+  if (!sameKeys(value, SNAPSHOT_FIELDS)) problems.push("snapshot has fields outside the allowed list");
+  const top = value as Record<string, unknown>;
+  if (typeof top["generatedOn"] !== "string" || !DAY.test(top["generatedOn"])) problems.push("generatedOn is not a date");
+  if (top["doneIncludedIfChangedWithinDays"] !== SNAPSHOT_DONE_WINDOW_DAYS) {
+    problems.push("doneIncludedIfChangedWithinDays is not the fixed window");
+  }
+  const tasks = top["tasks"];
+  if (!Array.isArray(tasks)) return [...problems, "tasks is not a list"];
+  if (tasks.length > SNAPSHOT_TASK_LIMIT) problems.push("too many tasks");
+
+  const isDay = (v: unknown) => typeof v === "string" && DAY.test(v);
+  const isCode = (v: unknown, prefix: string) => typeof v === "string" && new RegExp(`^${prefix}\\d{2,4}$`).test(v);
+  const oneOf = (v: unknown, list: readonly string[]) => typeof v === "string" && list.includes(v);
+  const seen = new Set<unknown>();
+  tasks.forEach((row: unknown, i) => {
+    const at = `tasks[${i}]`;
+    if (typeof row !== "object" || row === null || Array.isArray(row)) {
+      problems.push(`${at} is not an object`);
+      return;
+    }
+    if (!sameKeys(row, SNAPSHOT_TASK_FIELDS)) problems.push(`${at} has fields outside the allowed list`);
+    const t = row as Record<string, unknown>;
+    if (!isCode(t["task"], "T")) problems.push(`${at}.task is not a task code`);
+    else if (seen.has(t["task"])) problems.push(`${at}.task is used twice`);
+    seen.add(t["task"]);
+    if (!isCode(t["company"], "C")) problems.push(`${at}.company is not a company code`);
+    if (t["assignee"] !== null && !isCode(t["assignee"], "P")) problems.push(`${at}.assignee is not a person code`);
+    if (!oneOf(t["category"], CATEGORIES)) problems.push(`${at}.category is not in the fixed list`);
+    if (!oneOf(t["status"], TASK_STATUSES)) problems.push(`${at}.status is not in the fixed list`);
+    if (!oneOf(t["priority"], PRIORITIES)) problems.push(`${at}.priority is not in the fixed list`);
+    for (const field of ["createdOn", "startOn", "dueOn", "updatedOn"] as const) {
+      if (!isDay(t[field])) problems.push(`${at}.${field} is not a date`);
+    }
+    if (t["completedOn"] !== null && !isDay(t["completedOn"])) problems.push(`${at}.completedOn is not a date`);
+    const note = t["note"];
+    if (note !== null && (typeof note !== "string" || note.trim() === "" || checkNote(note, knownNames) !== null)) {
+      problems.push(`${at}.note did not pass the note check`);
+    }
+  });
+
+  // Belt and braces over the whole text: nothing shaped like a database id or an email address.
+  const text = JSON.stringify(value);
+  if (DATABASE_ID.test(text)) problems.push("contains something shaped like a database id");
+  if (text.includes("@")) problems.push("contains an @ sign");
+  return problems;
 }

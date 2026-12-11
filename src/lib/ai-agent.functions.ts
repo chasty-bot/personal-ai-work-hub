@@ -37,8 +37,9 @@ export const previewAnalysisSnapshot = createServerFn({ method: "POST" })
       return { ok: false, message: describeAiFailure("not_allowed", false) };
     }
     try {
-      const { loadSnapshotForCaller } = await import("./ai-snapshot.server");
-      return { ok: true, ...(await loadSnapshotForCaller(context.supabase)) };
+      const { loadAnalysisData } = await import("./ai-snapshot.server");
+      // Only the preview part leaves the server: no code-to-id key, no company ids.
+      return { ok: true, ...(await loadAnalysisData(context.supabase)).preview };
     } catch (error) {
       console.error("[ai] snapshot preview failed", error instanceof Error ? error.message : "unknown error");
       return { ok: false, message: "無法讀取任務資料，請稍後再試" };

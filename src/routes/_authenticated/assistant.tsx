@@ -17,7 +17,7 @@ import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import type { AiConnectionResult } from "@/lib/ai-connection";
-import { NOTE_EXCLUSION_LABELS, type BuiltSnapshot } from "@/lib/ai-snapshot";
+import { NOTE_EXCLUSION_LABELS, type SnapshotPreview as SnapshotPreviewData } from "@/lib/ai-snapshot";
 import { pageHead } from "@/lib/head";
 import { useAppData } from "@/lib/store";
 import {
@@ -382,18 +382,14 @@ function AiConnectionTest() {
 
 /** Stage B: shows exactly what AI analysis would receive. Runs on the button and calls no AI. */
 function SnapshotPreview() {
-  const { previewAiSnapshot, tasks } = useAppData();
+  const { previewAiSnapshot } = useAppData();
   const [running, setRunning] = useState(false);
-  const [built, setBuilt] = useState<BuiltSnapshot | null>(null);
+  const [built, setBuilt] = useState<SnapshotPreviewData | null>(null);
 
   const run = async () => {
     setRunning(true);
     setBuilt(await previewAiSnapshot());
     setRunning(false);
-  };
-  const title = (code: string) => {
-    const id = built?.key.tasks[code];
-    return tasks.find((t) => t.id === id)?.title ?? "—";
   };
   const excluded = new Map(built?.report.notesExcluded.map((n) => [n.task, n.reason]));
 
@@ -417,7 +413,7 @@ function SnapshotPreview() {
             <p className="text-sm">
               讀取 <strong>{built.report.tasksRead}</strong> 項任務，納入{" "}
               <strong>{built.report.tasksIncluded}</strong> 項（略過 {built.report.tasksSkippedOldDone} 項超過{" "}
-              {built.snapshot.doneWindowDays} 天沒有變動的已完成任務
+              {built.snapshot.doneIncludedIfChangedWithinDays} 天沒有變動的已完成任務
               {built.report.tasksSkippedOther > 0 ? `、${built.report.tasksSkippedOther} 項資料不完整或超出上限` : ""}
               ）。備註：納入 <strong>{built.report.notesIncluded}</strong> 則、排除{" "}
               <strong>{built.report.notesExcluded.length}</strong> 則、未填 {built.report.notesEmpty} 則。
@@ -427,7 +423,6 @@ function SnapshotPreview() {
                 <thead className="border-b text-xs text-muted-foreground">
                   <tr>
                     <th className={th}>任務代號</th>
-                    <th className={th}>對應任務（不會送出）</th>
                     <th className={th}>公司</th>
                     <th className={th}>負責人</th>
                     <th className={th}>分類</th>
@@ -443,7 +438,6 @@ function SnapshotPreview() {
                     return (
                       <tr key={t.task}>
                         <td className={`${td} font-mono`}>{t.task}</td>
-                        <td className="max-w-56 truncate px-3 py-2.5 text-muted-foreground">{title(t.task)}</td>
                         <td className={`${td} font-mono`}>{t.company}</td>
                         <td className={`${td} font-mono`}>{t.assignee ?? "未指派"}</td>
                         <td className={td}>{t.category}</td>
@@ -454,7 +448,12 @@ function SnapshotPreview() {
                           {t.note !== null ? (
                             "已納入"
                           ) : reason ? (
-                            <span className="text-destructive">已排除：{NOTE_EXCLUSION_LABELS[reason]}</span>
+                            <span className="text-destructive">
+                              已排除：{NOTE_EXCLUSION_LABELS[reason]}
+                              <span className="text-muted-foreground">
+                                （任務：{built.excludedNoteTitles[t.task] ?? "—"}，名稱不會送出）
+                              </span>
+                            </span>
                           ) : (
                             <span className="text-muted-foreground">未填</span>
                           )}
