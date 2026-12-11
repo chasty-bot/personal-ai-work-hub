@@ -1,0 +1,8 @@
+# src/lib rules
+
+- AI calls go only through `src/lib/ai-agent.server.ts` using `@lovable.dev/ai-gateway`, reached by server functions in `src/lib/ai-agent.functions.ts` that take no access-deciding input and first check the caller's own `has_permission('ai_analyze')` plus company membership; client-safe result types, stream reader and failure messages live in `src/lib/ai-connection.ts`; why: one billed entry point, authorised in the database, never on page load.
+- AI failures are returned as typed results, never retried automatically; why: a failed call may already be charged.
+- After changing AI models run `bunx ai-gateway generate --model <id>` (output in `src/generated/ai-gateway`, not hand-edited); why: model contracts are type-checked.
+- Data for AI analysis is built only by `buildSnapshot` in `src/lib/ai-snapshot.ts` (pure, tested in `src/test/ai-snapshot.test.ts`), fed by `src/lib/ai-snapshot.server.ts` with rows read as the caller (RLS); codes are shuffled per run and the code-to-id key is made on the server, never taken from the browser; why: one audited path decides what leaves the system.
+- Free text reaches AI only through `checkNote` (reject unless every part is recognised); task titles, names and emails are never in the snapshot; `completedOn` stays null until the database records a real completion time; why: length limits are not a safety check and `updated_at` is not a completion date.
+- Pass `tasks.updated_at` to `start_agent_run` as the exact string the database returned, never through a JS `Date`; why: microseconds are lost and the run is refused as changed.

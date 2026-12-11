@@ -19,6 +19,7 @@ export type Database = {
           action: string
           actor_id: string | null
           actor_name: string
+          agent_run_id: string | null
           company_id: string
           created_at: string
           id: string
@@ -32,6 +33,7 @@ export type Database = {
           action: string
           actor_id?: string | null
           actor_name: string
+          agent_run_id?: string | null
           company_id: string
           created_at?: string
           id?: string
@@ -44,6 +46,7 @@ export type Database = {
           action?: string
           actor_id?: string | null
           actor_name?: string
+          agent_run_id?: string | null
           company_id?: string
           created_at?: string
           id?: string
@@ -58,6 +61,13 @@ export type Database = {
             columns: ["actor_id"]
             isOneToOne: false
             referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_logs_agent_run_id_fkey"
+            columns: ["agent_run_id"]
+            isOneToOne: false
+            referencedRelation: "agent_runs"
             referencedColumns: ["id"]
           },
           {
@@ -247,6 +257,7 @@ export type Database = {
       }
       ai_suggestions: {
         Row: {
+          agent_run_id: string | null
           change: Json | null
           company_id: string
           created_at: string
@@ -262,6 +273,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          agent_run_id?: string | null
           change?: Json | null
           company_id: string
           created_at?: string
@@ -276,6 +288,7 @@ export type Database = {
           type: string
         }
         Update: {
+          agent_run_id?: string | null
           change?: Json | null
           company_id?: string
           created_at?: string
@@ -290,6 +303,13 @@ export type Database = {
           type?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "ai_suggestions_agent_run_id_fkey"
+            columns: ["agent_run_id"]
+            isOneToOne: false
+            referencedRelation: "agent_runs"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "ai_suggestions_company_id_fkey"
             columns: ["company_id"]
@@ -589,12 +609,48 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      agent_actor_company_ids: {
+        Args: { _auth_user_id: string }
+        Returns: string[]
+      }
+      agent_actor_has_permission: {
+        Args: { _auth_user_id: string; _key: string }
+        Returns: boolean
+      }
+      can_view_agent_run: { Args: { p_run_id: string }; Returns: boolean }
+      complete_agent_run: {
+        Args: {
+          _auth_user_id: string
+          _input_tokens: number
+          _output_tokens: number
+          _raw_response: string
+          _request_id: string
+          _run_id: string
+          _suggestions: Json
+          _summary: string
+        }
+        Returns: Json
+      }
       current_user_id: { Args: Record<PropertyKey, never>; Returns: string }
       decide_suggestion: {
         Args: { p_approve: boolean; p_id: string }
         Returns: Json
       }
       delete_member: { Args: { p_id: string }; Returns: undefined }
+      fail_agent_run: {
+        Args: {
+          _auth_user_id: string
+          _error_code: string
+          _error_message: string
+          _input_tokens: number
+          _output_tokens: number
+          _raw_response: string
+          _request_id: string
+          _run_id: string
+          _status: string
+        }
+        Returns: boolean
+      }
       has_permission: { Args: { _key: string }; Returns: boolean }
       has_role: {
         Args: {
@@ -603,9 +659,19 @@ export type Database = {
         }
         Returns: boolean
       }
+      is_valid_date: { Args: { p: string }; Returns: boolean }
       link_user_account: {
         Args: { _auth_user_id: string; _email: string }
         Returns: undefined
+      }
+      resolve_unknown_agent_run: {
+        Args: {
+          _auth_user_id: string
+          _resolution_reason: string
+          _resolution_status: string
+          _run_id: string
+        }
+        Returns: boolean
       }
       save_member: {
         Args: {
@@ -618,6 +684,17 @@ export type Database = {
           p_role: Database["public"]["Enums"]["app_role"]
         }
         Returns: string
+      }
+      start_agent_run: {
+        Args: {
+          _auth_user_id: string
+          _company_ids: string[]
+          _input_snapshot: Json
+          _model: string
+          _prompt_version: string
+          _task_mappings: Json
+        }
+        Returns: Json
       }
       user_company_ids: { Args: Record<PropertyKey, never>; Returns: string[] }
       visible_user_ids: { Args: Record<PropertyKey, never>; Returns: string[] }

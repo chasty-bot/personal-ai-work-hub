@@ -25,6 +25,7 @@ const ACTION_TONE: Record<LogAction, "info" | "success" | "danger"> = {
   proposed: "info",
   approved: "success",
   rejected: "danger",
+  resolved: "info",
 };
 
 function LogsPage() {

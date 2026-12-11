@@ -107,11 +107,12 @@ export interface AiSuggestion {
   decidedAt: string | null;
 }
 
-export type LogAction = "proposed" | "approved" | "rejected";
+export type LogAction = "proposed" | "approved" | "rejected" | "resolved";
 export const LOG_ACTION_LABELS: Record<LogAction, string> = {
   proposed: "AI 提出建議",
   approved: "已核准",
   rejected: "已拒絕",
+  resolved: "人工處理",
 };
 
 export interface LogEntry {
