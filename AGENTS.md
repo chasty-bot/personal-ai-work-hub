@@ -43,3 +43,4 @@ use the editor.
 - "Today" is set after mount from the viewer's local date; why: SSR cannot know the viewer's timezone.
 - Outbound automation goes through `src/lib/integrations/n8n.ts` (currently a no-op); why: single hook point for the future n8n webhook.
 - The app shell (sidebar, header) is `src/components/app-shell.tsx`; new pages need an entry in its nav arrays.
+- Workload totals include every task status and every visible member, including zero assignments; open-work warnings exclude done and paused tasks and average across visible members, never unassigned work; why: assignment totals must reconcile with the task list without widening data access.

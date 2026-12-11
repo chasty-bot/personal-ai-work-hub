@@ -4,6 +4,7 @@
 - [ ] n8n connection: waits on the user's n8n webhook details.
 - Progress agent (approved plan in .lovable/plan/, order C/D → A → B → E → F → G → H; one stage per turn, report then wait for the user):
   - [x] C/D rule-based progress, warnings and workload on the AI 助理 page.
+  - [x] Workload includes all assigned task statuses and visible members with zero tasks; verified against live assignments.
   - [ ] A server-side AI connection. Waits on the user confirming stage C/D.
   - [ ] B safe task snapshot (names as codes, no emails).
   - [ ] E AI suggestions: `agent_runs` table and `propose_suggestions` function.

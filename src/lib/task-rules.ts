@@ -132,7 +132,10 @@ export function getProgress(tasks: Task[], today: string): Progress {
 export interface Workload {
   /** Empty string for tasks nobody is assigned to. */
   assigneeId: string;
+  total: number;
   open: number;
+  done: number;
+  paused: number;
   overdue: number;
   /** Open tasks due within WORKLOAD_WINDOW_DAYS days, overdue ones excluded. */
   dueWithinWeek: number;
@@ -140,22 +143,29 @@ export interface Workload {
   uneven: boolean;
 }
 
-export function getWorkloads(tasks: Task[], today: string): Workload[] {
+export function getWorkloads(tasks: Task[], today: string, memberIds: readonly string[] = []): Workload[] {
   const byPerson = new Map<string, Task[]>();
-  for (const t of tasks.filter(isOpen)) byPerson.set(t.assigneeId, [...(byPerson.get(t.assigneeId) ?? []), t]);
+  for (const id of memberIds) if (id !== "") byPerson.set(id, []);
+  for (const t of tasks) byPerson.set(t.assigneeId, [...(byPerson.get(t.assigneeId) ?? []), t]);
   const assigned = [...byPerson].filter(([id]) => id !== "");
-  const average = assigned.length === 0 ? 0 : assigned.reduce((n, [, list]) => n + list.length, 0) / assigned.length;
+  const average = assigned.length === 0 ? 0 : assigned.reduce((n, [, list]) => n + list.filter(isOpen).length, 0) / assigned.length;
   return [...byPerson]
-    .map(([assigneeId, list]) => ({
-      assigneeId,
-      open: list.length,
-      overdue: list.filter((t) => isOverdue(t, today)).length,
-      dueWithinWeek: list.filter((t) => {
-        const left = daysBetween(today, t.dueDate);
-        return left >= 0 && left <= WORKLOAD_WINDOW_DAYS;
-      }).length,
-      uneven: assigneeId !== "" && list.length >= average * 2 && list.length - average >= 3,
-    }))
+    .map(([assigneeId, list]) => {
+      const openTasks = list.filter(isOpen);
+      return {
+        assigneeId,
+        total: list.length,
+        open: openTasks.length,
+        done: list.filter((t) => t.status === "done").length,
+        paused: list.filter((t) => t.status === "paused").length,
+        overdue: openTasks.filter((t) => isOverdue(t, today)).length,
+        dueWithinWeek: openTasks.filter((t) => {
+          const left = daysBetween(today, t.dueDate);
+          return left >= 0 && left <= WORKLOAD_WINDOW_DAYS;
+        }).length,
+        uneven: assigneeId !== "" && openTasks.length >= average * 2 && openTasks.length - average >= 3,
+      };
+    })
     .sort((a, b) => b.open - a.open || b.overdue - a.overdue);
 }
 

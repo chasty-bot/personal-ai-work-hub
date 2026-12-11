@@ -131,6 +131,29 @@ describe("task rules", () => {
     const even = getWorkloads([task({ assigneeId: "m1" }), task({ id: "y", assigneeId: "m2" }), task({ id: "z", assigneeId: "m2" })], TODAY);
     expect(even.some((l) => l.uneven)).toBe(false);
   });
+
+  it("accounts for every assigned status and includes people with no tasks", () => {
+    const loads = getWorkloads([
+      task({ id: "a", status: "pending" }),
+      task({ id: "b", status: "in_progress" }),
+      task({ id: "c", status: "review" }),
+      task({ id: "d", status: "done", dueDate: TODAY }),
+      task({ id: "e", status: "paused", dueDate: TODAY }),
+      task({ id: "f", assigneeId: "", dueDate: TODAY }),
+    ], TODAY, ["m1", "m2"]);
+    expect(loads.find((w) => w.assigneeId === "m1")).toMatchObject({ total: 5, open: 3, done: 1, paused: 1, dueWithinWeek: 0 });
+    expect(loads.find((w) => w.assigneeId === "m2")).toMatchObject({ total: 0, open: 0, done: 0, paused: 0 });
+    expect(loads.find((w) => w.assigneeId === "")).toMatchObject({ total: 1, open: 1, uneven: false });
+    expect(loads.reduce((sum, w) => sum + w.total, 0)).toBe(6);
+    expect(loads.every((w) => w.total === w.open + w.done + w.paused)).toBe(true);
+  });
+
+  it("includes zero-workload people in the average but excludes unassigned work", () => {
+    const busy = Array.from({ length: 6 }, (_, i) => task({ id: `busy-${i}` }));
+    const unassigned = Array.from({ length: 10 }, (_, i) => task({ id: `none-${i}`, assigneeId: "" }));
+    expect(getWorkloads([...busy, ...unassigned], TODAY, ["m1", "m2"])
+      .find((w) => w.assigneeId === "m1")?.uneven).toBe(true);
+  });
 });
 
 describe("permissions", () => {

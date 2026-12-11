@@ -49,7 +49,7 @@ function AssistantPage() {
   const name = (id: string) => members.find((m) => m.id === id)?.name ?? "未指派";
   const company = (id: string) => companies.find((c) => c.id === id)?.name ?? "未指定公司";
   const alerts = getTaskAlerts(tasks, today);
-  const workloads = getWorkloads(tasks, today);
+  const workloads = getWorkloads(tasks, today, members.map((m) => m.id));
   const progress = companies.map((c) => ({
     company: c,
     numbers: getProgress(
@@ -252,19 +252,22 @@ function AssistantPage() {
               人員工作負荷
             </CardTitle>
             <CardDescription>
-              僅依任務數量統計。系統沒有工時或難度資料，數量多不代表工作量一定較重。
+              依您可檢視的任務與人員統計；分配總數包含所有狀態。系統沒有工時或難度資料，數量多不代表工作量一定較重。
             </CardDescription>
           </CardHeader>
           <CardContent>
             {workloads.length === 0 ? (
-              <p className="py-4 text-center text-sm text-muted-foreground">目前沒有未完成的任務</p>
+              <p className="py-4 text-center text-sm text-muted-foreground">目前沒有可檢視的人員或任務</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead className="border-b text-xs text-muted-foreground">
                     <tr>
                       <th className={th}>人員</th>
-                      <th className={th}>未完成</th>
+                      <th className={th}>分配總數</th>
+                      <th className={th}>待處理／進行中／待確認</th>
+                      <th className={th}>已完成</th>
+                      <th className={th}>暫停</th>
                       <th className={th}>已逾期</th>
                       <th className={th}>{WORKLOAD_WINDOW_DAYS} 天內到期</th>
                       <th className={th}>備註</th>
@@ -274,7 +277,10 @@ function AssistantPage() {
                     {workloads.map((w) => (
                       <tr key={w.assigneeId}>
                         <td className="px-3 py-2.5 font-medium whitespace-nowrap">{name(w.assigneeId)}</td>
+                        <td className={td}>{w.total}</td>
                         <td className={td}>{w.open}</td>
+                        <td className={td}>{w.done}</td>
+                        <td className={td}>{w.paused}</td>
                         <td className={w.overdue > 0 ? `${td} font-medium text-destructive` : td}>{w.overdue}</td>
                         <td className={td}>{w.dueWithinWeek}</td>
                         <td className="px-3 py-2.5 whitespace-nowrap">
@@ -287,7 +293,7 @@ function AssistantPage() {
               </div>
             )}
             <p className="mt-3 text-xs text-muted-foreground">
-              「分配可能不均」：未完成數達所有人平均的 2 倍，且至少多 3 項。
+              「分配可能不均」：待處理、進行中與待確認的合計數達可檢視人員平均的 2 倍，且至少多 3 項；已完成與暫停不納入預警。
             </p>
           </CardContent>
         </Card>
