@@ -684,7 +684,7 @@ describe("analysis workflow (in-memory mocks only)", () => {
 
 describe("raw response privacy (in-memory workflow and RPC mocks)", () => {
   const secrets = ["林雅婷", "privacy@example.com", ID_2];
-  const safeMessage = "AI 回傳的內容包含不應出現的資料，未儲存任何建議";
+  const safeMessage = "AI 回傳內容包含敏感資訊，已取消並記錄";
 
   const assertPrivateFailure = async (
     rawText: string,

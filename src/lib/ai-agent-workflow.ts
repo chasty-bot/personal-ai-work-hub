@@ -137,7 +137,7 @@ const ERROR_MESSAGES: Record<WorkflowErrorCode, string> = {
   provider_error: "AI 服務發生錯誤，無法確認是否已計費",
   runner_error: "呼叫 AI 服務時發生未預期的錯誤，無法確認是否已計費",
   bad_format: "AI 回傳的內容不符合規定格式，未儲存任何建議",
-  sensitive_data: "AI 回傳的內容包含不應出現的資料，未儲存任何建議",
+  sensitive_data: "AI 回傳內容包含敏感資訊，已取消並記錄",
   complete_rejected: "資料庫未接受 AI 的分析結果，未儲存任何建議",
 };
 
