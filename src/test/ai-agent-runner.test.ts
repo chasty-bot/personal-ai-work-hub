@@ -2,6 +2,9 @@
 // whole file: no request leaves this process and no AI usage is spent. These tests prove how the
 // runner builds its one call and reads answers and errors. They do NOT prove the real service,
 // what a real answer looks like, real usage figures or real time limits.
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
 import {
   CancelledError,
   NetworkError,
@@ -290,6 +293,23 @@ describe("GatewayAiRunner: boundaries", () => {
     expect(runnerSource.match(/maxRetries: 0/g)).toHaveLength(1);
     // The model appears once, as the guard.
     expect(runnerSource.match(/"openai\/[^"]+"/g)).toEqual(['"openai/gpt-6-astra"']);
+  });
+
+  // A-03 evidence. The installed SDK offers no request time-out option, and its abort signal
+  // does not confirm that the remote generation stopped. So the runner sets no time limit. When
+  // an SDK update changes either fact this test fails, and the decision must be looked at again.
+  it("R15 the SDK has no time-out option, and aborting does not prove the request stopped", () => {
+    const types = readFileSync(
+      path.resolve(__dirname, "../../node_modules/@lovable.dev/ai-gateway/dist/index.d.ts"),
+      "utf8",
+    );
+    const fields = (name: string) => {
+      const body = new RegExp(`interface ${name}[^{]*\\{([^}]*)\\}`).exec(types)?.[1] ?? "";
+      return [...body.matchAll(/^\s*(\w+)\??:/gm)].map((m) => m[1]);
+    };
+    expect(fields("RequestOptions")).toEqual(["apiKey", "maxRetries", "retryWaitBudgetMs"]);
+    expect(fields("CallOptions")).toEqual(["signal", "runId", "metadata"]);
+    expect(types).toContain("Aborting does not confirm that remote generation stopped.");
   });
 
   it("R14 the fixed messages hold no ids, emails or service text", () => {

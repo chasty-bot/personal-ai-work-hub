@@ -20,8 +20,9 @@ export function getAuth(): AuthServer {
               try {
                 const { linkMemberAccount } = await import("@/lib/member-link.server");
                 await linkMemberAccount(user);
-              } catch (error) {
-                console.error("Could not link the account to a member", error);
+              } catch {
+                // Fixed event only: the error itself may hold an email or a token.
+                console.error(JSON.stringify({ event: "member_link", outcome: "hook_failed" }));
               }
             },
           },

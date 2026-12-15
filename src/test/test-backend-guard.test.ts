@@ -524,6 +524,137 @@ describe("test backend guard", () => {
     }
   });
 
+  describe("PostgreSQL client environment variables (A-04)", () => {
+    const PG_VALUE = "pg-value-do-not-print";
+    const refusedNames = (overrides: TestBackendEnv) =>
+      runTestBackendPreflight(testEnv(overrides))
+        .findings.filter((f) => f.code === "pg_client_env_refused")
+        .map((f) => f.variable);
+
+    it("passes when none is defined, and an explicitly undefined one is not a setting", () => {
+      expect(runTestBackendPreflight(testEnv({ PGHOST: undefined })).status).toBe("pass");
+    });
+
+    it.each([
+      "PGHOST",
+      "PGHOSTADDR",
+      "PGPORT",
+      "PGUSER",
+      "PGPASSWORD",
+      "PGDATABASE",
+      "PGSERVICE",
+      "PGSERVICEFILE",
+      "PGPASSFILE",
+      "PGOPTIONS",
+      "PGSYSCONFDIR",
+      "PGTARGETSESSIONATTRS",
+      "PGSSLROOTCERT",
+      "PGREQUIREAUTH",
+      "PGAPPNAME",
+      "PGCONNECT_TIMEOUT",
+      "PGSOMETHINGNEW",
+    ])("refuses %s when it is set", (name) => {
+      const env = testEnv({ [name]: PG_VALUE });
+      const result = runTestBackendPreflight(env);
+      expect(result).toMatchObject({ ok: false, status: "refused" });
+      expect(result.findings).toEqual([
+        { scope: "database", code: "pg_client_env_refused", variable: name },
+      ]);
+      expect(checkTestBackendEnv(env)).toEqual({
+        ok: false,
+        code: "pg_client_env_refused",
+        variable: name,
+      });
+    });
+
+    it("refuses an empty or blank value: defined is enough, nothing is silently ignored", () => {
+      for (const value of ["", " ", "\t", "  \n"]) {
+        expect(refusedNames({ PGHOST: value })).toEqual(["PGHOST"]);
+        expect(refusedNames({ PGSERVICE: value })).toEqual(["PGSERVICE"]);
+        expect(refusedNames({ PGSSLMODE: value })).toEqual(["PGSSLMODE"]);
+      }
+    });
+
+    it("refuses the name in any letter case", () => {
+      for (const name of ["pghost", "PgHost", "pgPORT", "Pgservicefile", "pgsslmode"]) {
+        expect(refusedNames({ [name]: "require" })).toEqual([name]);
+      }
+    });
+
+    it("allows only PGSSLMODE, written exactly, with a value that only requires encryption", () => {
+      for (const value of ["require", "verify-ca", "verify-full"]) {
+        expect(runTestBackendPreflight(testEnv({ PGSSLMODE: value })).status).toBe("pass");
+      }
+      for (const value of [
+        "disable",
+        "allow",
+        "prefer",
+        "REQUIRE",
+        "Require",
+        " require",
+        "require ",
+        "require;host=attacker.example",
+        "verify_full",
+      ]) {
+        expect(refusedNames({ PGSSLMODE: value })).toEqual(["PGSSLMODE"]);
+      }
+    });
+
+    it("reports every one of several variables, in a fixed order, next to other refusals", () => {
+      expect(
+        refusedNames({
+          PGUSER: "a",
+          PGHOST: "b",
+          PGSSLMODE: "require",
+          PGPORT: "",
+          pgoptions: "c",
+        }),
+      ).toEqual(["PGHOST", "PGPORT", "PGUSER", "pgoptions"]);
+      const mixed = runTestBackendPreflight(
+        testEnv({ PGHOST: DIRECT_HOST, SUPABASE_PROJECT_ID: OTHER_REF }),
+      );
+      expect(mixed.findings.map((f) => f.code).sort()).toEqual([
+        "pg_client_env_refused",
+        "project_id_mismatch",
+      ]);
+    });
+
+    it("refuses even a value that names the test database: it is not proven to be unused", () => {
+      expect(refusedNames({ PGHOST: DIRECT_HOST, PGPORT: "5432", PGUSER: "postgres" })).toEqual([
+        "PGHOST",
+        "PGPORT",
+        "PGUSER",
+      ]);
+    });
+
+    it("turns an otherwise incomplete run into a refusal, and leaves other names alone", () => {
+      expect(
+        runTestBackendPreflight(testEnv({ SUPABASE_DB_URL: undefined, PGHOST: "x" })).status,
+      ).toBe("refused");
+      expect(
+        runTestBackendPreflight(testEnv({ PAGER: "x", XPGHOST: "x", P: "x", PG: "x", PG_1: "x" }))
+          .status,
+      ).toBe("pass");
+    });
+
+    it("shows the refusal under [database] and never prints the value", () => {
+      const env = testEnv({ PGPASSWORD: PG_VALUE, PGHOST: `${PG_VALUE}.example` });
+      const result = runTestBackendPreflight(env);
+      const report = formatTestBackendPreflight(result);
+      expect(report).toContain("Test backend preflight: REFUSED");
+      expect(report).toContain("[database] refused");
+      expect(report).toContain("  - pg_client_env_refused (PGPASSWORD)");
+      let thrown = "";
+      try {
+        assertTestBackendEnv(env);
+      } catch (error) {
+        thrown = error instanceof Error ? `${error.message}\n${error.stack ?? ""}` : String(error);
+      }
+      expect(thrown).toContain("pg_client_env_refused (PGHOST)");
+      expect([report, thrown, JSON.stringify(result)].join("\n")).not.toContain("do-not-print");
+    });
+  });
+
   it("throws with the code and variable name only", () => {
     expect(() =>
       assertTestBackendEnv(testEnv({ SUPABASE_URL: `${PRODUCTION_URL}/?key=do-not-print` })),

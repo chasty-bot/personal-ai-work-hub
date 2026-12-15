@@ -37,6 +37,20 @@ const CLIENT_BUILD_PREFIX = "VITE_";
 /** Its presence is reported, not refused: D2-2 must not call AI, and the gates stay closed. */
 const AI_KEY_VARIABLE = "LOVABLE_API_KEY";
 
+/**
+ * PostgreSQL clients read connection settings from their own environment variables (PGHOST,
+ * PGHOSTADDR, PGPORT, PGUSER, PGPASSWORD, PGPASSFILE, PGSERVICE, PGSERVICEFILE, PGOPTIONS,
+ * PGDATABASE and more), which can replace or add to what a database URL says. Every variable
+ * whose name starts with "PG" (in any letter case) is therefore refused when it is defined at
+ * all, an empty or blank value included: whether a client ignores an empty one is not proven.
+ * The single exception is PGSSLMODE, written exactly so, with one of the values below: it can
+ * only require encryption and cannot change the target or the identity.
+ */
+const PG_CLIENT_VARIABLE = /^PG[A-Z]/i;
+const PG_ALLOWED: Readonly<Record<string, readonly string[]>> = {
+  PGSSLMODE: ["require", "verify-ca", "verify-full"],
+};
+
 export type TestBackendScope = "target" | "server" | "database" | "auth" | "client_build";
 
 export type TestBackendRefusal =
@@ -55,6 +69,7 @@ export type TestBackendRefusal =
   | "db_url_port_refused"
   | "db_url_option_refused"
   | "db_url_not_test_project"
+  | "pg_client_env_refused"
   | "production_identity_missing"
   | "identity_missing"
   | "tenant_is_production"
@@ -242,6 +257,15 @@ export function runTestBackendPreflight(env: TestBackendEnv): TestBackendPreflig
     else if (parsed.kind === "port") add("db_url_port_refused", name);
     else if (parsed.kind === "option") add("db_url_option_refused", name);
     else if (projectRef && parsed.ref !== projectRef) add("db_url_not_test_project", name);
+  }
+
+  // Client connection variables: defined at all means refused, unless explicitly allowed.
+  for (const name of Object.keys(env).sort()) {
+    if (!PG_CLIENT_VARIABLE.test(name)) continue;
+    const value = env[name];
+    if (value === undefined) continue;
+    if (Object.hasOwn(PG_ALLOWED, name) && PG_ALLOWED[name]?.includes(value)) continue;
+    add("pg_client_env_refused", name, "database");
   }
 
   // Sign-in identity: both live identifiers must be supplied for comparison, and the values in
