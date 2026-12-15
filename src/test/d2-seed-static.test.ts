@@ -7,6 +7,10 @@ import { describe, expect, it } from "vitest";
 // is reached, so these checks do not show that the seed works on a real backend.
 const repo = path.resolve(__dirname, "../..");
 const seed = readFileSync(path.join(repo, "docs/testing/d2-2-a-test-seed.sql"), "utf8");
+const setupDoc = readFileSync(
+  path.join(repo, "docs/testing/D2-2-A-isolated-backend-setup.md"),
+  "utf8",
+);
 const stripComments = (text: string) =>
   text
     .split("\n")
@@ -40,10 +44,9 @@ describe("D2-2-A test seed (static)", () => {
     expect(code).not.toMatch(
       /set_config|current_setting|raise\s+(notice|info|warning|log|debug)|returning/i,
     );
-    // Every select fills a variable, feeds an insert or sits inside a check.
-    for (const statement of code.split(";")) {
-      if (/^\s*select\b/i.test(statement)) expect(statement).toMatch(/\binto v_\w+/);
-    }
+    // No statement is a bare select: every select feeds an insert or sits inside a check.
+    for (const statement of code.split(";")) expect(statement).not.toMatch(/^\s*select\b/i);
+    expect(code).not.toMatch(/\binto v_\w+/);
   });
 
   it("holds only placeholder addresses, edited in one block, and never puts one in a message", () => {
@@ -81,61 +84,76 @@ describe("D2-2-A test seed (static)", () => {
     expect(code).not.toMatch(
       /auth\.users|link_user_account|save_member|start_agent_run|decide_suggestion/,
     );
-    const linkValues = [...code.matchAll(/auth_user_id\s*=\s*(\w+|'[^']*')/g)].map((m) => m[1]);
-    expect(linkValues).toEqual(["null"]);
+    // The sign-in link is never written or cleared: the column does not appear at all.
+    expect(code).not.toContain("auth_user_id");
   });
 
-  it("has no DELETE and no upsert: nothing can be removed or overwritten by id alone", () => {
-    expect(code).not.toMatch(/\bdelete\b/i);
+  it("only inserts: no UPDATE, DELETE, upsert or MERGE, so no existing row can change", () => {
+    expect(code).not.toMatch(/\b(update|delete|merge)\b/i);
     expect(code).not.toMatch(/on conflict/i);
-    expect(code).not.toMatch(/\bmerge\b/i);
+    expect(code).not.toMatch(/\bset\s+\w+\s*=/i);
   });
 
   it("runs every check, and can refuse, before the first write", () => {
-    expect(checks).not.toMatch(/\b(insert|update|delete)\b/i);
+    expect(checks).not.toMatch(/\b(insert|update|delete|merge)\b/i);
+    expect(checks.match(/raise exception/g)).toHaveLength(8);
     expect(writes).not.toMatch(/raise exception/);
+    // After the checks there is no branch: five plain inserts, in dependency order.
+    expect(writes).not.toMatch(/\b(if|else|elsif|loop|case)\b/i);
+    const statements = writes
+      .replace(/\bend\s+\$seed\$;\s*$/, "")
+      .split(";")
+      .map((statement) => statement.trim())
+      .filter(Boolean);
+    expect(statements).toHaveLength(5);
+    for (const statement of statements) expect(statement).toMatch(/^insert into public\.\w+ \(/);
     const written = [...writes.matchAll(/insert into public\.(\w+)/g)].map((m) => m[1]);
     expect(written).toEqual(["companies", "positions", "users", "user_roles", "user_companies"]);
-    expect(writes.match(/\bupdate\b/gi)).toHaveLength(1);
   });
 
-  it("refuses a collision on a unique key or a fixed id it cannot prove it owns", () => {
-    // Unique keys held by other rows.
-    expect(checks).toMatch(/u\.id <> all \(v_people\) and lower\(u\.email\) = any \(v_emails\)/);
-    expect(checks).toMatch(/p\.id <> all \(v_positions\)\s+and p\.name in \(/);
-    // All 13 fixed ids are counted, and compared with this seed's exact rows.
-    expect(checks).toMatch(/c\.id = any \(v_companies\)/);
-    expect(checks).toMatch(/p\.id = any \(v_positions\)/);
-    expect(checks).toMatch(/u\.id = any \(v_people\)/);
-    expect(checks).toContain(
-      "on c.id = s.id and c.name = s.name and c.kind = s.kind and c.active = s.active",
+  it("refuses when any fixed id exists, whatever the row holds", () => {
+    const flat = checks.replace(/\s+/g, " ");
+    // One existing id of any of the three kinds is enough, with no comparison of content.
+    expect(flat).toContain(
+      "if exists (select 1 from public.companies c where c.id = any (v_companies)) " +
+        "or exists (select 1 from public.positions p where p.id = any (v_positions)) " +
+        "or exists (select 1 from public.users u where u.id = any (v_people)) then " +
+        "raise exception 'D2 seed refused: a fixed test id already exists",
     );
-    expect(checks).toContain(
-      "on p.id = s.id and p.name = s.name and p.permissions = s.permissions",
+    // A role or a company link on any of the six people ids refuses too.
+    expect(flat).toContain(
+      "if exists (select 1 from public.user_roles r where r.user_id = any (v_people)) " +
+        "or exists (select 1 from public.user_companies l where l.user_id = any (v_people)) then " +
+        "raise exception 'D2 seed refused: a role or company link exists",
     );
-    expect(checks).toMatch(
-      /on u\.id = s\.id and u\.name = s\.name and u\.position_id = s\.position_id\s+and u\.active = s\.active/,
-    );
-    // Roles and company links of the six people: the total and the exact matches are both counted.
-    expect(checks).toMatch(
-      /into v_roles from public\.user_roles r where r\.user_id = any \(v_people\)/,
-    );
-    expect(checks).toMatch(
-      /into v_links from public\.user_companies l where l\.user_id = any \(v_people\)/,
-    );
-    expect(checks).toContain("on r.user_id = s.user_id and r.role::text = s.role");
-    expect(checks).toContain("on l.user_id = s.user_id and l.company_id = s.company_id");
-    // Fresh means nothing at all; otherwise everything must be exact, or the seed refuses.
-    const decision = checks.slice(checks.lastIndexOf("if v_found = 0 then")).replace(/\s+/g, " ");
-    expect(decision).toContain(
-      "if v_found = 0 then if v_roles <> 0 or v_links <> 0 then raise exception",
-    );
-    expect(decision).toContain(
-      "elsif v_found <> 13 or v_exact <> 13 or v_roles <> 6 or v_roles_exact <> 6 or v_links <> 8 or v_links_exact <> 8 then raise exception",
-    );
+    // The arrays the checks use hold exactly the 13 declared ids.
+    const array = (name: string) =>
+      (code.match(new RegExp(`${name}\\s+uuid\\[\\] := array\\[([^\\]]*)\\]`))?.[1] ?? "")
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+    const declared = (prefix: string) =>
+      [...code.matchAll(new RegExp(`\\b(${prefix}_\\w+)\\s+constant uuid`, "g"))].map((m) => m[1]);
+    expect(array("v_companies")).toEqual(declared("c"));
+    expect(array("v_positions")).toEqual(declared("p"));
+    expect(array("v_people")).toEqual(declared("u"));
+    expect(declared("c")).toHaveLength(4);
+    expect(declared("p")).toHaveLength(3);
+    expect(declared("u")).toHaveLength(6);
+    // Nothing is left of the content-equality ("exact") path.
+    expect(code).not.toMatch(/v_exact|v_found|v_roles|v_links|is distinct from/);
+    expect(code).not.toMatch(/\bjoin\b/i);
   });
 
-  it("checks ownership against the very rows it writes", () => {
+  it("refuses a unique key held by any existing row", () => {
+    const flat = checks.replace(/\s+/g, " ");
+    expect(flat).toContain(
+      "if exists (select 1 from public.users u where lower(u.email) = any (v_emails)) then raise exception",
+    );
+    expect(flat).toMatch(/if exists \(select 1 from public\.positions p where p\.name in \(/);
+  });
+
+  it("writes each list of rows once and guards the names it writes", () => {
     const lists = valueLists(code);
     expect([...lists.keys()].sort()).toEqual(
       [
@@ -147,16 +165,15 @@ describe("D2-2-A test seed (static)", () => {
       ].sort(),
     );
     const expected: Record<string, [copies: number, rows: number]> = {
-      "id,name,kind,active": [2, 4],
-      "id,name,permissions": [2, 3],
-      "id,name,email,position_id,active": [3, 6],
-      "user_id,role": [2, 6],
-      "user_id,company_id": [2, 8],
+      "id,name,kind,active": [1, 4],
+      "id,name,permissions": [1, 3],
+      "id,name,email,position_id,active": [1, 6],
+      "user_id,role": [1, 6],
+      "user_id,company_id": [1, 8],
     };
     for (const [columns, [copies, rows]] of Object.entries(expected)) {
       const found = lists.get(columns) ?? [];
       expect(found).toHaveLength(copies);
-      expect(new Set(found).size).toBe(1);
       expect((found[0] ?? "").match(/\((c|p|u)_\w+,/g)).toHaveLength(rows);
     }
     // The position names guarded against collision are the names written.
@@ -168,20 +185,22 @@ describe("D2-2-A test seed (static)", () => {
     for (const name of names) expect(guarded).toContain(`'${name}'`);
   });
 
-  it("writes only when fresh, and when exact changes nothing but an address and its sign-in link", () => {
-    const branches = writes.replace(/\s+/g, " ");
-    const fresh = branches.slice(
-      branches.indexOf("if v_found = 0 then"),
-      branches.indexOf(" else "),
-    );
-    const exact = branches.slice(branches.indexOf(" else "));
-    expect(fresh.match(/insert into/g)).toHaveLength(5);
-    expect(fresh).not.toMatch(/\bupdate\b/);
-    expect(exact).not.toMatch(/insert into/);
-    expect(exact).toContain(
-      "update public.users u set email = s.email, auth_user_id = null from (values",
-    );
-    expect(exact).toContain("where u.id = s.id and lower(u.email) is distinct from s.email;");
+  it("comes with no cleanup SQL: neither the seed nor the document can delete by fixed id", () => {
+    expect(seed).not.toMatch(/\$cleanup\$/);
+    expect(setupDoc).not.toMatch(/\$cleanup\$/);
+    expect(setupDoc).not.toMatch(/\b(delete\s+from|truncate\s+(table\s+)?public|drop\s+table)\b/i);
+    // No runnable block in the document changes data or definitions, or names a fixed test id.
+    const blocks = [...setupDoc.matchAll(/```(\w*)\n([\s\S]*?)```/g)];
+    expect(blocks.length).toBeGreaterThan(0);
+    for (const [, , raw] of blocks) {
+      const block = stripComments(raw ?? "");
+      expect(block).not.toMatch(/\b(delete|update|insert|truncate|merge|drop|alter)\b/i);
+      expect(block).not.toMatch(/\bdo\s+\$/i);
+      expect(block).not.toMatch(/00000000d2[abc][0-6]/);
+    }
+    // The document states the consequence instead.
+    expect(setupDoc).toContain("不支援在同一個 Backend 重跑");
+    expect(setupDoc).toContain("不提供任何依固定 ID 刪除的陳述式");
   });
 
   it("uses only values the table definitions allow", () => {

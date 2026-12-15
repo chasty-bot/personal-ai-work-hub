@@ -52,12 +52,16 @@ export type TestBackendRefusal =
   | "project_id_mismatch"
   | "db_url_invalid"
   | "db_url_ref_unproven"
+  | "db_url_port_refused"
+  | "db_url_option_refused"
   | "db_url_not_test_project"
   | "production_identity_missing"
   | "identity_missing"
   | "tenant_is_production"
   | "client_id_is_production"
-  | "client_server_mismatch";
+  | "client_server_mismatch"
+  /** Only from checkTestBackendEnv: no database URL was supplied, so no endpoint was checked. */
+  | "db_url_not_checked";
 
 export type TestBackendFinding = {
   scope: TestBackendScope;
@@ -67,8 +71,17 @@ export type TestBackendFinding = {
 
 export type TestBackendNotice = { code: "ai_key_present"; variable: string };
 
+/**
+ * "pass": every setting passed and at least one database URL was supplied and passed.
+ * "incomplete": every supplied setting passed, but no database URL was supplied, so the database
+ * endpoint was not checked. "refused": at least one finding.
+ */
+export type TestBackendStatus = "pass" | "incomplete" | "refused";
+
 export type TestBackendPreflight = {
+  /** True only for "pass". "incomplete" is not a pass: the preflight command exits 1 for it. */
   ok: boolean;
+  status: TestBackendStatus;
   /** The stated test ref, only when it is usable. A project ref is not a secret. */
   projectRef: string | null;
   findings: readonly TestBackendFinding[];
@@ -118,36 +131,56 @@ function refOfBackendUrl(value: string): ParsedAddress {
   return ref ? { kind: "ref", ref } : { kind: "unproven" };
 }
 
+type ParsedDatabaseAddress = ParsedAddress | { kind: "port" } | { kind: "option" };
+
+// Ports are part of the whitelist and must be written out: an absent port leaves the choice to
+// the client's default or its environment.
+const DIRECT_DB_PORTS: readonly string[] = ["5432"];
+const POOLER_DB_PORTS: readonly string[] = ["5432", "6543"];
+/** The only query string accepted. Every other parameter is refused, whatever it is. */
+const ALLOWED_DB_QUERY = "?sslmode=require";
+
 /**
  * The project a database URL names. Two formats only:
- * direct, host "db.<ref>.supabase.co" with a plain role name;
- * pooler, host "aws-<n>-<region>.pooler.supabase.com" with the user "postgres.<ref>".
+ * direct, host "db.<ref>.supabase.co", a plain role name, port 5432;
+ * pooler, host "aws-<n>-<region>.pooler.supabase.com", the user "postgres.<ref>", port 5432 or 6543.
+ * The user name is read as written (an encoded one is refused), the only query string accepted is
+ * "sslmode=require" (host, hostaddr, port, user, password and anything else can redirect the
+ * connection), and a fragment or a second "@" is refused.
  */
-function refOfDatabaseUrl(value: string): ParsedAddress {
+function refOfDatabaseUrl(value: string): ParsedDatabaseAddress {
   let url: URL;
-  let user: string;
   try {
     url = new URL(value);
-    user = decodeURIComponent(url.username);
   } catch {
     return { kind: "invalid" };
   }
   if (!/^postgres(ql)?:$/.test(url.protocol) || !url.hostname) return { kind: "invalid" };
+  if (value.includes("#") || (url.search !== "" && url.search !== ALLOWED_DB_QUERY)) {
+    return { kind: "option" };
+  }
+  // Clients disagree on which "@" ends the credentials, so more than one is not provable.
+  if (value.split("@").length !== 2) return { kind: "unproven" };
   const host = url.hostname.toLowerCase();
+  const user = url.username;
   const direct = DIRECT_DB_HOST.exec(host)?.[1];
-  if (direct)
-    return DIRECT_DB_USER.test(user) ? { kind: "ref", ref: direct } : { kind: "unproven" };
+  if (direct) {
+    if (!DIRECT_DB_USER.test(user)) return { kind: "unproven" };
+    return DIRECT_DB_PORTS.includes(url.port) ? { kind: "ref", ref: direct } : { kind: "port" };
+  }
   if (POOLER_DB_HOST.test(host)) {
     const pooled = POOLER_DB_USER.exec(user)?.[1];
-    return pooled ? { kind: "ref", ref: pooled } : { kind: "unproven" };
+    if (!pooled) return { kind: "unproven" };
+    return POOLER_DB_PORTS.includes(url.port) ? { kind: "ref", ref: pooled } : { kind: "port" };
   }
   return { kind: "unproven" };
 }
 
 /**
  * Checks every setting and reports all refusals. Passes only when each backend variable names the
- * stated test project exactly and the sign-in identifiers differ from the live ones. Anything it
- * cannot prove is refused; nothing has a default.
+ * stated test project exactly, at least one database URL is supplied and names it too, and the
+ * sign-in identifiers differ from the live ones. Anything it cannot prove is refused; nothing has
+ * a default.
  */
 export function runTestBackendPreflight(env: TestBackendEnv): TestBackendPreflight {
   const findings: TestBackendFinding[] = [];
@@ -206,6 +239,8 @@ export function runTestBackendPreflight(env: TestBackendEnv): TestBackendPreflig
     const parsed = refOfDatabaseUrl(value);
     if (parsed.kind === "invalid") add("db_url_invalid", name);
     else if (parsed.kind === "unproven") add("db_url_ref_unproven", name);
+    else if (parsed.kind === "port") add("db_url_port_refused", name);
+    else if (parsed.kind === "option") add("db_url_option_refused", name);
     else if (projectRef && parsed.ref !== projectRef) add("db_url_not_test_project", name);
   }
 
@@ -240,8 +275,18 @@ export function runTestBackendPreflight(env: TestBackendEnv): TestBackendPreflig
   if (read(env, AI_KEY_VARIABLE))
     notices.push({ code: "ai_key_present", variable: AI_KEY_VARIABLE });
 
+  // A run with no database URL checked nothing about the database endpoint: not a pass.
+  const databaseChecked = databaseUrlsAbsent.length < DB_URL_VARIABLES.length;
+  const status: TestBackendStatus =
+    findings.length > 0 || projectRef === null
+      ? "refused"
+      : databaseChecked
+        ? "pass"
+        : "incomplete";
+
   return {
-    ok: findings.length === 0 && projectRef !== null,
+    ok: status === "pass",
+    status,
     projectRef,
     findings,
     notices,
@@ -249,13 +294,19 @@ export function runTestBackendPreflight(env: TestBackendEnv): TestBackendPreflig
   };
 }
 
-/** The first refusal, or the test project ref when every check passes. */
+/**
+ * The first refusal, or the test project ref when every check passes. An incomplete run (no
+ * database URL supplied) is not a pass: it is returned as "db_url_not_checked".
+ */
 export function checkTestBackendEnv(env: TestBackendEnv): TestBackendCheck {
   const result = runTestBackendPreflight(env);
   const first = result.findings[0];
   if (first) return { ok: false, code: first.code, variable: first.variable };
   if (!result.projectRef) {
     return { ok: false, code: "test_ref_missing", variable: TEST_PROJECT_REF_VARIABLE };
+  }
+  if (result.status !== "pass") {
+    return { ok: false, code: "db_url_not_checked", variable: DB_URL_VARIABLES[0] };
   }
   return { ok: true, projectRef: result.projectRef };
 }
@@ -277,19 +328,35 @@ const SCOPES: readonly TestBackendScope[] = [
   "client_build",
 ];
 
+const HEADLINES: Record<TestBackendStatus, string> = {
+  pass: "PASS (settings only)",
+  incomplete:
+    "INCOMPLETE (supplied settings passed; database URL not supplied, database endpoint NOT checked)",
+  refused: "REFUSED",
+};
+
 /** The report the preflight command prints: codes and variable names only. */
 export function formatTestBackendPreflight(result: TestBackendPreflight): string {
-  const lines = [`Test backend preflight: ${result.ok ? "PASS" : "REFUSED"}`];
+  const lines = [`Test backend preflight: ${HEADLINES[result.status]}`];
+  const databaseUnchecked = result.databaseUrlsAbsent.length === DB_URL_VARIABLES.length;
   for (const scope of SCOPES) {
     const found = result.findings.filter((f) => f.scope === scope);
-    lines.push(`[${scope}] ${found.length === 0 ? "ok" : "refused"}`);
+    const state =
+      found.length > 0
+        ? "refused"
+        : scope === "database" && databaseUnchecked
+          ? "not checked"
+          : "ok";
+    lines.push(`[${scope}] ${state}`);
     for (const finding of found) lines.push(`  - ${finding.code} (${finding.variable})`);
   }
   for (const name of result.databaseUrlsAbsent) lines.push(`not checked: ${name} is not set`);
   for (const notice of result.notices) lines.push(`notice: ${notice.code} (${notice.variable})`);
   lines.push(
-    "Settings only: no connection was opened. [client_build] covers the VITE_ settings of this",
-    "process, not a bundle that is already built or deployed; check the deployed app's requests.",
+    "Settings only: no connection was opened, so this is not an isolation acceptance. It covers",
+    "the environment of this process, not the deployed one. [client_build] covers the VITE_",
+    "settings of this process, not a bundle that is already built or deployed; check the deployed",
+    "app's requests. Exit code: 0 for PASS, 1 for INCOMPLETE and for REFUSED.",
   );
   return lines.join("\n");
 }

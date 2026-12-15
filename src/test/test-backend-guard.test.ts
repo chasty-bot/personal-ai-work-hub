@@ -22,6 +22,10 @@ const LIVE_CLIENT = "live-client-do-not-print";
 const TEST_TENANT = "test-tenant-do-not-print";
 const TEST_CLIENT = "test-client-do-not-print";
 const DB_PASSWORD = "db-password-do-not-print";
+const DIRECT_HOST = `db.${TEST_REF}.supabase.co`;
+const POOLER = "aws-0-eu-west-1.pooler.supabase.com";
+const db = (host: string, user = "postgres", port = "5432", tail = "?sslmode=require") =>
+  `postgresql://${user}:${DB_PASSWORD}@${host}${port && ":" + port}/postgres${tail}`;
 
 function testEnv(overrides: TestBackendEnv = {}): TestBackendEnv {
   return {
@@ -30,6 +34,7 @@ function testEnv(overrides: TestBackendEnv = {}): TestBackendEnv {
     D2_PRODUCTION_AUTH_CLIENT_ID: LIVE_CLIENT,
     SUPABASE_URL: TEST_URL,
     SUPABASE_PROJECT_ID: TEST_REF,
+    SUPABASE_DB_URL: db(DIRECT_HOST),
     LOVABLE_AUTH_TENANT_ID: TEST_TENANT,
     LOVABLE_AUTH_CLIENT_ID: TEST_CLIENT,
     VITE_SUPABASE_URL: TEST_URL,
@@ -48,8 +53,61 @@ describe("test backend guard", () => {
   it("passes when every setting names the stated test project and a separate sign-in identity", () => {
     expect(checkTestBackendEnv(testEnv())).toEqual({ ok: true, projectRef: TEST_REF });
     const result = runTestBackendPreflight(testEnv());
-    expect(result).toMatchObject({ ok: true, projectRef: TEST_REF, findings: [], notices: [] });
-    expect(result.databaseUrlsAbsent).toEqual(["SUPABASE_DB_URL", "LOVABLE_DB_MIGRATION_URL"]);
+    expect(result).toMatchObject({
+      ok: true,
+      status: "pass",
+      projectRef: TEST_REF,
+      findings: [],
+      notices: [],
+    });
+    expect(result.databaseUrlsAbsent).toEqual(["LOVABLE_DB_MIGRATION_URL"]);
+  });
+
+  it("does not pass when no database URL is supplied: the endpoint was not checked", () => {
+    for (const value of [undefined, "", "  "]) {
+      const env = testEnv({ SUPABASE_DB_URL: value });
+      const result = runTestBackendPreflight(env);
+      expect(result).toMatchObject({ ok: false, status: "incomplete", findings: [] });
+      expect(result.databaseUrlsAbsent).toEqual(["SUPABASE_DB_URL", "LOVABLE_DB_MIGRATION_URL"]);
+      expect(checkTestBackendEnv(env)).toEqual({
+        ok: false,
+        code: "db_url_not_checked",
+        variable: "SUPABASE_DB_URL",
+      });
+      expect(() => assertTestBackendEnv(env)).toThrowError(
+        "Test backend refused: db_url_not_checked (SUPABASE_DB_URL)",
+      );
+      const report = formatTestBackendPreflight(result);
+      expect(report).toContain("Test backend preflight: INCOMPLETE");
+      expect(report).toContain("database endpoint NOT checked");
+      expect(report).toContain("[database] not checked");
+      expect(report).toContain("[server] ok");
+      expect(report).toContain("not checked: SUPABASE_DB_URL is not set");
+      expect(report).not.toMatch(/preflight: PASS/);
+    }
+    // Either variable is enough to have checked an endpoint; the other is still listed.
+    const pooled = runTestBackendPreflight(
+      testEnv({
+        SUPABASE_DB_URL: undefined,
+        LOVABLE_DB_MIGRATION_URL: db(POOLER, `postgres.${TEST_REF}`, "6543"),
+      }),
+    );
+    expect(pooled).toMatchObject({ ok: true, status: "pass" });
+    expect(formatTestBackendPreflight(pooled)).toContain("not checked: SUPABASE_DB_URL is not set");
+    // A refusal elsewhere is reported as refused, not as incomplete.
+    expect(
+      runTestBackendPreflight(
+        testEnv({ SUPABASE_DB_URL: undefined, SUPABASE_PROJECT_ID: OTHER_REF }),
+      ).status,
+    ).toBe("refused");
+  });
+
+  it("the preflight command exits 0 only for a full pass", () => {
+    const command = readFileSync(
+      path.resolve(__dirname, "../../scripts/test-backend-preflight.ts"),
+      "utf8",
+    );
+    expect(command).toContain("process.exit(result.ok ? 0 : 1);");
   });
 
   it("passes with database URLs that name only the test project", () => {
@@ -59,7 +117,12 @@ describe("test backend guard", () => {
         LOVABLE_DB_MIGRATION_URL: `postgres://postgres.${TEST_REF}:${DB_PASSWORD}@aws-0-eu-west-1.pooler.supabase.com:6543/postgres`,
       }),
     );
-    expect(result).toMatchObject({ ok: true, findings: [], databaseUrlsAbsent: [] });
+    expect(result).toMatchObject({
+      ok: true,
+      status: "pass",
+      findings: [],
+      databaseUrlsAbsent: [],
+    });
   });
 
   it("refuses when the test project ref is not stated, with no default", () => {
@@ -147,17 +210,70 @@ describe("test backend guard", () => {
     }
   });
 
-  const db = (host: string, user = "postgres") =>
-    `postgresql://${user}:${DB_PASSWORD}@${host}:5432/postgres?sslmode=require&options=do-not-print`;
-  const POOLER = "aws-0-eu-west-1.pooler.supabase.com";
+  it("accepts the direct and the pooler database URL of the test project, on whitelisted ports only", () => {
+    const accepted = [
+      db(DIRECT_HOST),
+      db(DIRECT_HOST, "postgres", "5432", ""),
+      db(DIRECT_HOST.toUpperCase()),
+      `postgres://postgres:${DB_PASSWORD}@${DIRECT_HOST}:5432/postgres`,
+      db(POOLER, `postgres.${TEST_REF}`),
+      db(POOLER, `postgres.${TEST_REF}`, "6543"),
+      db("aws-1-ap-southeast-2.pooler.supabase.com", `postgres.${TEST_REF}`, "6543"),
+    ];
+    for (const value of accepted) {
+      for (const name of ["SUPABASE_DB_URL", "LOVABLE_DB_MIGRATION_URL"]) {
+        expect(refusal({ [name]: value })).toEqual({ ok: true, projectRef: TEST_REF });
+      }
+    }
+  });
 
-  it("accepts the direct and the pooler database URL of the test project", () => {
-    expect(refusal({ SUPABASE_DB_URL: db(`db.${TEST_REF}.supabase.co`) })).toMatchObject({
-      ok: true,
+  it.each([
+    ["host", "?host=attacker.example"],
+    ["hostaddr", "?hostaddr=203.0.113.9"],
+    ["port", "?port=6543"],
+    ["user", "?user=postgres.zzzzzzzzzz9999999999"],
+    ["password", "?password=do-not-print"],
+    ["dbname", "?dbname=attacker"],
+    ["options", "?options=do-not-print"],
+    ["service", "?service=attacker"],
+    ["sslmode other than require", "?sslmode=disable"],
+    ["a parameter after sslmode=require", "?sslmode=require&host=attacker.example"],
+    ["sslmode given twice", "?sslmode=require&sslmode=require"],
+    ["an encoded parameter name", "?%68ost=attacker.example"],
+    ["an encoded sslmode", "?ssl%6Dode=require"],
+    ["a trailing ampersand", "?sslmode=require&"],
+    ["a fragment", "#attacker"],
+    ["a fragment after the query", "?sslmode=require#attacker"],
+    ["an empty fragment", "#"],
+  ])("refuses a database URL with the option %s, direct or pooler", (_label, tail) => {
+    for (const value of [
+      db(DIRECT_HOST, "postgres", "5432", tail),
+      db(POOLER, `postgres.${TEST_REF}`, "6543", tail),
+    ]) {
+      for (const name of ["SUPABASE_DB_URL", "LOVABLE_DB_MIGRATION_URL"]) {
+        expect(refusal({ [name]: value })).toEqual({
+          ok: false,
+          code: "db_url_option_refused",
+          variable: name,
+        });
+      }
+    }
+  });
+
+  it.each([
+    ["direct without a port", db(DIRECT_HOST, "postgres", "")],
+    ["direct on the pooler port", db(DIRECT_HOST, "postgres", "6543")],
+    ["direct on another port", db(DIRECT_HOST, "postgres", "15432")],
+    ["direct on port 1", db(DIRECT_HOST, "postgres", "1")],
+    ["pooler without a port", db(POOLER, `postgres.${TEST_REF}`, "")],
+    ["pooler on another port", db(POOLER, `postgres.${TEST_REF}`, "5433")],
+    ["pooler on port 443", db(POOLER, `postgres.${TEST_REF}`, "443")],
+  ])("refuses a database URL of the test project %s", (_label, value) => {
+    expect(refusal({ SUPABASE_DB_URL: value })).toEqual({
+      ok: false,
+      code: "db_url_port_refused",
+      variable: "SUPABASE_DB_URL",
     });
-    expect(refusal({ LOVABLE_DB_MIGRATION_URL: db(POOLER, `postgres.${TEST_REF}`) })).toMatchObject(
-      { ok: true },
-    );
   });
 
   it.each([
@@ -190,6 +306,32 @@ describe("test backend guard", () => {
     ],
     ["no project ref at all", db("database.internal")],
     [
+      "a pooler host with a malformed region",
+      db("aws-0-europe.pooler.supabase.com", `postgres.${TEST_REF}`),
+    ],
+    [
+      "a pooler host without a region number",
+      db("aws-0-eu-west.pooler.supabase.com", `postgres.${TEST_REF}`),
+    ],
+    [
+      "a pooler host of another cloud",
+      db("gcp-0-eu-west-1.pooler.supabase.com", `postgres.${TEST_REF}`),
+    ],
+    [
+      "a pooler host with an extra label",
+      db(`${TEST_REF}.aws-0-eu-west-1.pooler.supabase.com`, `postgres.${TEST_REF}`),
+    ],
+    ["a direct host with a trailing dot", db(`${DIRECT_HOST}.`)],
+    ["an encoded user name", db(POOLER, `postgres%2E${TEST_REF}`)],
+    ["an encoded direct user name", db(DIRECT_HOST, "%70ostgres")],
+    ["an encoded host", db(`db.${TEST_REF}.supabase%2Eco`)],
+    [
+      "a second @ that hides another host",
+      `postgresql://postgres:x@attacker.example@${DIRECT_HOST}:5432/postgres`,
+    ],
+    ["two hosts", `postgresql://postgres:x@${DIRECT_HOST},attacker.example/postgres`],
+    ["no user name on a pooler host", `postgresql://${POOLER}:6543/postgres`],
+    [
       "the test ref only in the database name",
       `postgresql://postgres:${DB_PASSWORD}@database.internal/${TEST_REF}`,
     ],
@@ -204,7 +346,13 @@ describe("test backend guard", () => {
   });
 
   it("refuses a database URL that is not a postgres URL or cannot be read", () => {
-    for (const value of [`https://db.${TEST_REF}.supabase.co`, "not a url"]) {
+    for (const value of [
+      `https://${DIRECT_HOST}`,
+      `mysql://postgres:x@${DIRECT_HOST}:5432/postgres`,
+      `postgresql://postgres:x@${DIRECT_HOST}:5432,attacker.example:5432/postgres`,
+      `postgresql://postgres:x@${DIRECT_HOST}:99999/postgres`,
+      "not a url",
+    ]) {
       expect(refusal({ SUPABASE_DB_URL: value })).toMatchObject({
         ok: false,
         code: "db_url_invalid",
@@ -306,7 +454,11 @@ describe("test backend guard", () => {
 
   it("says in its report that client build settings do not prove a deployed bundle", () => {
     const report = formatTestBackendPreflight(runTestBackendPreflight(testEnv()));
-    expect(report).toContain("Test backend preflight: PASS");
+    expect(report).toContain("Test backend preflight: PASS (settings only)");
+    expect(report).toContain("[database] ok");
+    expect(report).toContain("not an isolation acceptance");
+    expect(report).toContain("not the deployed one");
+    expect(report).toContain("Exit code: 0 for PASS, 1 for INCOMPLETE and for REFUSED.");
     expect(report).toContain("[client_build] ok");
     expect(report).toContain("not a bundle that is already built or deployed");
     expect(report).toContain("no connection was opened");
@@ -322,6 +474,8 @@ describe("test backend guard", () => {
       "do-not-print",
       "sslmode",
       "attacker",
+      "203.0.113.9",
+      "hostaddr",
       OTHER_REF,
     ];
     const cases: TestBackendEnv[] = [
@@ -336,6 +490,14 @@ describe("test backend guard", () => {
       { SUPABASE_DB_URL: db(`db.${PRODUCTION_PROJECT_REF}.supabase.co`) },
       { LOVABLE_DB_MIGRATION_URL: db(POOLER, `postgres.${OTHER_REF}`) },
       { LOVABLE_DB_MIGRATION_URL: db("database.internal") },
+      { SUPABASE_DB_URL: undefined },
+      { SUPABASE_DB_URL: db(DIRECT_HOST, "postgres", "5432", "?host=attacker.example") },
+      { SUPABASE_DB_URL: db(DIRECT_HOST, "postgres", "5432", "?hostaddr=203.0.113.9") },
+      { SUPABASE_DB_URL: db(DIRECT_HOST, "postgres", "5432", "?password=do-not-print") },
+      { SUPABASE_DB_URL: db(DIRECT_HOST, "postgres", "5432", "#attacker") },
+      { SUPABASE_DB_URL: db(DIRECT_HOST, "postgres", "15432") },
+      { LOVABLE_DB_MIGRATION_URL: db(POOLER, `postgres.${TEST_REF}`, "443") },
+      { SUPABASE_DB_URL: `postgresql://postgres:x@attacker.example@${DIRECT_HOST}:5432/postgres` },
       { LOVABLE_AUTH_TENANT_ID: LIVE_TENANT },
       { VITE_LOVABLE_AUTH_CLIENT_ID: LIVE_CLIENT },
       { D2_PRODUCTION_AUTH_TENANT_ID: undefined },
@@ -400,6 +562,7 @@ describe("test backend guard", () => {
     }
     // Only the command reads the real environment, and only when a person runs it.
     expect(guard).not.toContain("process.env");
+    expect(guard).not.toMatch(/\bconsole\./);
     expect(command.match(/process\.env/g)).toHaveLength(1);
     const scripts = JSON.parse(readFileSync(path.join(repo, "package.json"), "utf8"))
       .scripts as Record<string, string>;

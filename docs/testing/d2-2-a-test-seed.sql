@@ -5,7 +5,8 @@
 -- Plain SQL: one DO block, so it needs no psql and runs in any SQL executor. A DO block is a single
 -- statement, so either every row below is written or none is. It returns no rows and prints no
 -- value. It creates no sign-in account, calls no function of the app (no link_user_account, no
--- RPC) and changes no table definition, policy, function or trigger. It contains no DELETE.
+-- RPC) and changes no table definition, policy, function or trigger. It contains no UPDATE, no
+-- DELETE, no ON CONFLICT and no MERGE, and it never writes auth_user_id.
 --
 -- BEFORE RUNNING (see docs/testing/D2-2-A-isolated-backend-setup.md, section 6.4):
 --   1. Confirm the connection target is the test backend, not the live one.
@@ -14,17 +15,14 @@
 --      They must be the addresses of test accounts the tester owns in the TEST sign-in tenant.
 --   3. Run the whole file as one statement.
 --
--- Ownership. The seed has no column in which to record that it created a row, and it must not add
--- one. So it writes only in two situations and refuses in every other:
---   * FRESH: none of its 13 fixed ids exists. It inserts with plain INSERTs (no ON CONFLICT), so a
---     row that appears meanwhile makes the whole block fail instead of being overwritten.
---   * EXACT: all 13 fixed ids exist and every row, role and company link is exactly what this seed
---     writes, with nothing extra attached to the six people. Then the only possible change is a
---     person's e-mail address; the sign-in link (auth_user_id) of a person whose address changes
---     is cleared, so no link to the earlier account is left.
--- A fixed id held by a row that differs in any way, a partial set of fixed ids, an extra role or
--- company link on a test person: all refused, nothing written. To change such a database, clean
--- it up first (section 12 of the document) and run the seed again.
+-- FRESH ONLY. The seed has no column in which to record that it created a row, and it must not
+-- add one, so it can never prove that an existing row is its own. It therefore writes only when
+-- none of its 13 fixed ids exists and the six people ids carry no role or company link. If any
+-- one of them exists, whatever its content, the seed refuses and writes nothing. It changes no
+-- existing row.
+-- It follows that the seed runs once per backend and cannot be re-run in place. To start again,
+-- delete the whole isolated test backend and run the seed on a new, empty one. No statement that
+-- removes the fixed ids is provided, here or in the document.
 
 do $seed$
 declare
@@ -61,12 +59,6 @@ declare
     lower(btrim(c_admin_email)), lower(btrim(c_analyst_email)), lower(btrim(c_viewer_email)),
     lower(btrim(c_inactive_email)), lower(btrim(c_nocompany_email)), lower(btrim(c_manager_email))];
 
-  v_found integer; -- fixed ids that exist
-  v_exact integer; -- fixed ids whose row is exactly this seed's row
-  v_roles integer; -- roles held by the six people
-  v_roles_exact integer;
-  v_links integer; -- company links held by the six people
-  v_links_exact integer;
 begin
   -- ===== CHECKS: every check runs before any write. Messages never contain a value. =========
   if exists (select 1 from unnest(v_emails) as x(email)
@@ -87,145 +79,77 @@ begin
              where u.id <> all (v_people) and lower(u.email) not like '%@example.com') then
     raise exception 'D2 seed refused: this database holds people who are not demo or test rows';
   end if;
-  -- Unique keys held by rows that are not this seed's: an address, a position name.
-  if exists (select 1 from public.users u
-             where u.id <> all (v_people) and lower(u.email) = any (v_emails)) then
-    raise exception 'D2 seed refused: a test e-mail address is already used by another person';
+  -- Unique keys the inserts need: an address (unique on lower(email)), a position name. Held by
+  -- any existing row, they refuse.
+  if exists (select 1 from public.users u where lower(u.email) = any (v_emails)) then
+    raise exception 'D2 seed refused: a test e-mail address is already used by a person';
   end if;
   if exists (select 1 from public.positions p
-             where p.id <> all (v_positions)
-               and p.name in ('D2 測試分析員', 'D2 測試檢視員', 'D2 測試管理類人員')) then
-    raise exception 'D2 seed refused: a test position name is already used by another position';
+             where p.name in ('D2 測試分析員', 'D2 測試檢視員', 'D2 測試管理類人員')) then
+    raise exception 'D2 seed refused: a test position name is already used by a position';
   end if;
 
-  -- Ownership: count the fixed ids that exist, and those whose row is exactly this seed's row.
-  select (select count(*) from public.companies c where c.id = any (v_companies))
-       + (select count(*) from public.positions p where p.id = any (v_positions))
-       + (select count(*) from public.users u where u.id = any (v_people))
-    into v_found;
-
-  select (select count(*) from public.companies c
-            join (values
-    (c_marker,   'D2 測試環境標記（非真實公司）', 'company', false),
-    (c_clinic_a, 'D2 測試診所甲（虛構）',         'clinic',  true),
-    (c_clinic_b, 'D2 測試診所乙（虛構）',         'clinic',  true),
-    (c_company,  'D2 測試公司丙（虛構）',         'company', true)
-                 ) as s(id, name, kind, active)
-              on c.id = s.id and c.name = s.name and c.kind = s.kind and c.active = s.active)
-       + (select count(*) from public.positions p
-            join (values
-    (p_analyst, 'D2 測試分析員',     array['ai_analyze', 'log_view']),
-    (p_viewer,  'D2 測試檢視員',     array['log_view']),
-    (p_manager, 'D2 測試管理類人員', array['task_edit', 'task_delete', 'member_manage', 'ai_approve', 'log_view'])
-                 ) as s(id, name, permissions)
-              on p.id = s.id and p.name = s.name and p.permissions = s.permissions)
-       + (select count(*) from public.users u
-            join (values
-    (u_admin,     'D2 測試管理者',       v_emails[1], p_viewer,  true),
-    (u_analyst,   'D2 測試分析員',       v_emails[2], p_analyst, true),
-    (u_viewer,    'D2 測試檢視員',       v_emails[3], p_viewer,  true),
-    (u_inactive,  'D2 測試停用人員',     v_emails[4], p_analyst, false),
-    (u_nocompany, 'D2 測試無公司分析員', v_emails[5], p_analyst, true),
-    (u_manager,   'D2 測試管理類人員',   v_emails[6], p_manager, true)
-                 ) as s(id, name, email, position_id, active)
-              on u.id = s.id and u.name = s.name and u.position_id = s.position_id
-             and u.active = s.active)
-    into v_exact;
-
-  select count(*) into v_roles from public.user_roles r where r.user_id = any (v_people);
-  select count(*) into v_roles_exact
-    from public.user_roles r
-    join (values
-    (u_admin, 'admin'), (u_analyst, 'user'), (u_viewer, 'user'),
-    (u_inactive, 'user'), (u_nocompany, 'user'), (u_manager, 'user')
-         ) as s(user_id, role)
-      on r.user_id = s.user_id and r.role::text = s.role;
-
-  select count(*) into v_links from public.user_companies l where l.user_id = any (v_people);
-  select count(*) into v_links_exact
-    from public.user_companies l
-    join (values
-    (u_analyst,  c_clinic_a), (u_analyst,  c_clinic_b),
-    (u_viewer,   c_clinic_a), (u_viewer,   c_marker),
-    (u_inactive, c_clinic_a),
-    (u_manager,  c_clinic_a), (u_manager,  c_clinic_b), (u_manager, c_marker)
-         ) as s(user_id, company_id)
-      on l.user_id = s.user_id and l.company_id = s.company_id;
-
-  if v_found = 0 then
-    if v_roles <> 0 or v_links <> 0 then
-      raise exception 'D2 seed refused: roles or company links exist for the fixed test ids';
-    end if;
-  elsif v_found <> 13 or v_exact <> 13
-        or v_roles <> 6 or v_roles_exact <> 6 or v_links <> 8 or v_links_exact <> 8 then
-    raise exception
-      'D2 seed refused: a fixed test id is held by data this seed cannot prove it created';
+  -- Fixed ids: any one that exists refuses, whatever the row holds. Equal content is not proof
+  -- that this seed wrote it, and "unlikely to collide" is not a reason to write.
+  if exists (select 1 from public.companies c where c.id = any (v_companies))
+     or exists (select 1 from public.positions p where p.id = any (v_positions))
+     or exists (select 1 from public.users u where u.id = any (v_people)) then
+    raise exception 'D2 seed refused: a fixed test id already exists, the seed runs once on a fresh test backend only';
+  end if;
+  if exists (select 1 from public.user_roles r where r.user_id = any (v_people))
+     or exists (select 1 from public.user_companies l where l.user_id = any (v_people)) then
+    raise exception 'D2 seed refused: a role or company link exists for a fixed test person id';
   end if;
   -- ===== END OF CHECKS ======================================================================
 
-  if v_found = 0 then
-    -- FRESH. Plain inserts: a conflicting row fails the whole block, nothing is overwritten.
-    insert into public.companies (id, name, kind, active)
-    select s.id, s.name, s.kind, s.active
-      from (values
-    (c_marker,   'D2 測試環境標記（非真實公司）', 'company', false),
-    (c_clinic_a, 'D2 測試診所甲（虛構）',         'clinic',  true),
-    (c_clinic_b, 'D2 測試診所乙（虛構）',         'clinic',  true),
-    (c_company,  'D2 測試公司丙（虛構）',         'company', true)
-           ) as s(id, name, kind, active);
+  -- Plain inserts only: a row that appears meanwhile fails the whole block, nothing is
+  -- overwritten.
+  insert into public.companies (id, name, kind, active)
+  select s.id, s.name, s.kind, s.active
+    from (values
+  (c_marker,   'D2 測試環境標記（非真實公司）', 'company', false),
+  (c_clinic_a, 'D2 測試診所甲（虛構）',         'clinic',  true),
+  (c_clinic_b, 'D2 測試診所乙（虛構）',         'clinic',  true),
+  (c_company,  'D2 測試公司丙（虛構）',         'company', true)
+         ) as s(id, name, kind, active);
 
-    insert into public.positions (id, name, permissions)
-    select s.id, s.name, s.permissions
-      from (values
-    (p_analyst, 'D2 測試分析員',     array['ai_analyze', 'log_view']),
-    (p_viewer,  'D2 測試檢視員',     array['log_view']),
-    (p_manager, 'D2 測試管理類人員', array['task_edit', 'task_delete', 'member_manage', 'ai_approve', 'log_view'])
-           ) as s(id, name, permissions);
+  insert into public.positions (id, name, permissions)
+  select s.id, s.name, s.permissions
+    from (values
+  (p_analyst, 'D2 測試分析員',     array['ai_analyze', 'log_view']),
+  (p_viewer,  'D2 測試檢視員',     array['log_view']),
+  (p_manager, 'D2 測試管理類人員', array['task_edit', 'task_delete', 'member_manage', 'ai_approve', 'log_view'])
+         ) as s(id, name, permissions);
 
-    -- auth_user_id is never set here: only a real sign-in links an account.
-    insert into public.users (id, name, email, position_id, active)
-    select s.id, s.name, s.email, s.position_id, s.active
-      from (values
-    (u_admin,     'D2 測試管理者',       v_emails[1], p_viewer,  true),
-    (u_analyst,   'D2 測試分析員',       v_emails[2], p_analyst, true),
-    (u_viewer,    'D2 測試檢視員',       v_emails[3], p_viewer,  true),
-    (u_inactive,  'D2 測試停用人員',     v_emails[4], p_analyst, false),
-    (u_nocompany, 'D2 測試無公司分析員', v_emails[5], p_analyst, true),
-    (u_manager,   'D2 測試管理類人員',   v_emails[6], p_manager, true)
-           ) as s(id, name, email, position_id, active);
+  -- The sign-in link column is not written: only a real sign-in links an account.
+  insert into public.users (id, name, email, position_id, active)
+  select s.id, s.name, s.email, s.position_id, s.active
+    from (values
+  (u_admin,     'D2 測試管理者',       v_emails[1], p_viewer,  true),
+  (u_analyst,   'D2 測試分析員',       v_emails[2], p_analyst, true),
+  (u_viewer,    'D2 測試檢視員',       v_emails[3], p_viewer,  true),
+  (u_inactive,  'D2 測試停用人員',     v_emails[4], p_analyst, false),
+  (u_nocompany, 'D2 測試無公司分析員', v_emails[5], p_analyst, true),
+  (u_manager,   'D2 測試管理類人員',   v_emails[6], p_manager, true)
+         ) as s(id, name, email, position_id, active);
 
-    insert into public.user_roles (user_id, role)
-    select s.user_id, s.role::public.app_role
-      from (values
-    (u_admin, 'admin'), (u_analyst, 'user'), (u_viewer, 'user'),
-    (u_inactive, 'user'), (u_nocompany, 'user'), (u_manager, 'user')
-           ) as s(user_id, role);
+  insert into public.user_roles (user_id, role)
+  select s.user_id, s.role::public.app_role
+    from (values
+  (u_admin, 'admin'), (u_analyst, 'user'), (u_viewer, 'user'),
+  (u_inactive, 'user'), (u_nocompany, 'user'), (u_manager, 'user')
+         ) as s(user_id, role);
 
-    -- No link for u_admin (an admin reads every company by rule) and none for u_nocompany (the
-    -- case under test). The marker is linked only to people without ai_analyze, so it never
-    -- enters the analysis scope of a non-admin account.
-    insert into public.user_companies (user_id, company_id)
-    select s.user_id, s.company_id
-      from (values
-    (u_analyst,  c_clinic_a), (u_analyst,  c_clinic_b),
-    (u_viewer,   c_clinic_a), (u_viewer,   c_marker),
-    (u_inactive, c_clinic_a),
-    (u_manager,  c_clinic_a), (u_manager,  c_clinic_b), (u_manager, c_marker)
-           ) as s(user_id, company_id);
-  else
-    -- EXACT. Everything already equals this seed's data; only an address can differ. A changed
-    -- address also clears that person's sign-in link.
-    update public.users u
-       set email = s.email, auth_user_id = null
-      from (values
-    (u_admin,     'D2 測試管理者',       v_emails[1], p_viewer,  true),
-    (u_analyst,   'D2 測試分析員',       v_emails[2], p_analyst, true),
-    (u_viewer,    'D2 測試檢視員',       v_emails[3], p_viewer,  true),
-    (u_inactive,  'D2 測試停用人員',     v_emails[4], p_analyst, false),
-    (u_nocompany, 'D2 測試無公司分析員', v_emails[5], p_analyst, true),
-    (u_manager,   'D2 測試管理類人員',   v_emails[6], p_manager, true)
-           ) as s(id, name, email, position_id, active)
-     where u.id = s.id and lower(u.email) is distinct from s.email;
-  end if;
+  -- No link for u_admin (an admin reads every company by rule) and none for u_nocompany (the
+  -- case under test). The marker is linked only to people without ai_analyze, so it never
+  -- enters the analysis scope of a non-admin account.
+  insert into public.user_companies (user_id, company_id)
+  select s.user_id, s.company_id
+    from (values
+  (u_analyst,  c_clinic_a), (u_analyst,  c_clinic_b),
+  (u_viewer,   c_clinic_a), (u_viewer,   c_marker),
+  (u_inactive, c_clinic_a),
+  (u_manager,  c_clinic_a), (u_manager,  c_clinic_b), (u_manager, c_marker)
+         ) as s(user_id, company_id);
 end
 $seed$;
