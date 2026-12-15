@@ -516,7 +516,7 @@ describe("boundaries", () => {
     expect(serverSource.match(/runWorkflow\(/g)).toHaveLength(1);
   });
 
-  it("C16 no page, store or other code calls the entry", () => {
+  it("C16 only the declaration and the shut AI 助理 block name the entry", () => {
     const sources = import.meta.glob("/src/**/*.{ts,tsx}", {
       eager: true,
       query: "?raw",
@@ -527,7 +527,11 @@ describe("boundaries", () => {
       .filter(([, text]) => /ai-agent-analysis\.(functions|server)|runAiAnalysis/.test(text))
       .map(([path]) => path)
       .sort();
-    // Only the declaration itself names the entry or its server file.
-    expect(users).toEqual(["/src/lib/ai-agent-analysis.functions.ts"]);
+    // Stage E4-4-I: the declaration, and the one page block that imports it so the function is
+    // part of the build. That block is shut (see src/test/ai-analysis-entry-ui.test.tsx).
+    expect(users).toEqual([
+      "/src/components/ai-analysis-entry.tsx",
+      "/src/lib/ai-agent-analysis.functions.ts",
+    ]);
   });
 });

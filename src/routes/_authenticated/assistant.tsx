@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
+import { AiAnalysisEntry } from "@/components/ai-analysis-entry";
 import { PriorityBadge, ToneBadge } from "@/components/badges";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
@@ -82,6 +83,7 @@ function AssistantPage() {
 
       {can("ai_analyze") ? <AiConnectionTest /> : null}
       {can("ai_analyze") ? <SnapshotPreview /> : null}
+      {can("ai_analyze") ? <AiAnalysisEntry /> : null}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card className="min-w-0 shadow-(--shadow-card) lg:col-span-2">
