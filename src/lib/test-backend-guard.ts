@@ -46,6 +46,7 @@ export type TestBackendRefusal =
   | "production_ref_found"
   | "url_missing"
   | "url_invalid"
+  | "url_host_unproven"
   | "url_not_test_project"
   | "project_id_missing"
   | "project_id_mismatch"
@@ -93,23 +94,54 @@ function scopeOf(name: string): TestBackendScope {
   return "server";
 }
 
-/** Project refs named by a database URL: a host label or a part of the user name. */
-function refsInDatabaseUrl(value: string): string[] | null {
+// Supported address formats. Anything else is refused, even when it contains the test ref: a
+// host such as "<ref>.attacker.example" proves nothing about which backend it reaches.
+const API_HOST = /^([a-z0-9]{20})\.supabase\.co$/;
+const DIRECT_DB_HOST = /^db\.([a-z0-9]{20})\.supabase\.co$/;
+const POOLER_DB_HOST = /^aws-\d+-[a-z]{2}(-[a-z]+)+-\d+\.pooler\.supabase\.com$/;
+const DIRECT_DB_USER = /^[a-z_][a-z0-9_]*$/;
+const POOLER_DB_USER = /^postgres\.([a-z0-9]{20})$/;
+
+type ParsedAddress = { kind: "invalid" } | { kind: "unproven" } | { kind: "ref"; ref: string };
+
+/** The project a backend address names: https, exactly "<ref>.supabase.co", no credentials or port. */
+function refOfBackendUrl(value: string): ParsedAddress {
   let url: URL;
   try {
     url = new URL(value);
   } catch {
-    return null;
+    return { kind: "invalid" };
   }
-  if (!/^postgres(ql)?:$/.test(url.protocol) || !url.hostname) return null;
-  let user = url.username;
+  if (url.protocol !== "https:") return { kind: "invalid" };
+  if (url.username || url.password || url.port) return { kind: "unproven" };
+  const ref = API_HOST.exec(url.hostname)?.[1];
+  return ref ? { kind: "ref", ref } : { kind: "unproven" };
+}
+
+/**
+ * The project a database URL names. Two formats only:
+ * direct, host "db.<ref>.supabase.co" with a plain role name;
+ * pooler, host "aws-<n>-<region>.pooler.supabase.com" with the user "postgres.<ref>".
+ */
+function refOfDatabaseUrl(value: string): ParsedAddress {
+  let url: URL;
+  let user: string;
   try {
-    user = decodeURIComponent(user);
+    url = new URL(value);
+    user = decodeURIComponent(url.username);
   } catch {
-    return null;
+    return { kind: "invalid" };
   }
-  const tokens = [...url.hostname.split("."), ...user.split(".")].map((t) => t.toLowerCase());
-  return [...new Set(tokens.filter((t) => REF_PATTERN.test(t)))];
+  if (!/^postgres(ql)?:$/.test(url.protocol) || !url.hostname) return { kind: "invalid" };
+  const host = url.hostname.toLowerCase();
+  const direct = DIRECT_DB_HOST.exec(host)?.[1];
+  if (direct)
+    return DIRECT_DB_USER.test(user) ? { kind: "ref", ref: direct } : { kind: "unproven" };
+  if (POOLER_DB_HOST.test(host)) {
+    const pooled = POOLER_DB_USER.exec(user)?.[1];
+    return pooled ? { kind: "ref", ref: pooled } : { kind: "unproven" };
+  }
+  return { kind: "unproven" };
 }
 
 /**
@@ -149,16 +181,10 @@ export function runTestBackendPreflight(env: TestBackendEnv): TestBackendPreflig
     const urlValue = read(env, urlName);
     if (!urlValue) add("url_missing", urlName);
     else if (!liveRefIn.has(urlName)) {
-      let url: URL | null = null;
-      try {
-        url = new URL(urlValue);
-      } catch {
-        url = null;
-      }
-      if (!url || url.protocol !== "https:") add("url_invalid", urlName);
-      else if (projectRef && url.hostname.split(".")[0] !== projectRef) {
-        add("url_not_test_project", urlName);
-      }
+      const parsed = refOfBackendUrl(urlValue);
+      if (parsed.kind === "invalid") add("url_invalid", urlName);
+      else if (parsed.kind === "unproven") add("url_host_unproven", urlName);
+      else if (projectRef && parsed.ref !== projectRef) add("url_not_test_project", urlName);
     }
     const idValue = read(env, idName);
     if (!idValue) add("project_id_missing", idName);
@@ -167,8 +193,8 @@ export function runTestBackendPreflight(env: TestBackendEnv): TestBackendPreflig
     }
   }
 
-  // Database URLs: when present they must name the test project and no other. "Not the live one"
-  // is not enough.
+  // Database URLs: when present they must have a supported structure and name the test project.
+  // "Not the live one" is not enough, and neither is a test ref inside an unknown host.
   const databaseUrlsAbsent: string[] = [];
   for (const name of DB_URL_VARIABLES) {
     const value = read(env, name);
@@ -177,12 +203,10 @@ export function runTestBackendPreflight(env: TestBackendEnv): TestBackendPreflig
       continue;
     }
     if (liveRefIn.has(name)) continue;
-    const refs = refsInDatabaseUrl(value);
-    if (!refs) add("db_url_invalid", name);
-    else if (refs.length === 0) add("db_url_ref_unproven", name);
-    else if (projectRef && (refs.length !== 1 || refs[0] !== projectRef)) {
-      add("db_url_not_test_project", name);
-    }
+    const parsed = refOfDatabaseUrl(value);
+    if (parsed.kind === "invalid") add("db_url_invalid", name);
+    else if (parsed.kind === "unproven") add("db_url_ref_unproven", name);
+    else if (projectRef && parsed.ref !== projectRef) add("db_url_not_test_project", name);
   }
 
   // Sign-in identity: both live identifiers must be supplied for comparison, and the values in

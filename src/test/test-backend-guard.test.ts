@@ -112,11 +112,6 @@ describe("test backend guard", () => {
       code: "url_not_test_project",
       variable: "SUPABASE_URL",
     });
-    expect(refusal({ VITE_SUPABASE_URL: `https://proxy.example.com/${TEST_REF}` })).toEqual({
-      ok: false,
-      code: "url_not_test_project",
-      variable: "VITE_SUPABASE_URL",
-    });
     expect(refusal({ SUPABASE_PROJECT_ID: OTHER_REF })).toEqual({
       ok: false,
       code: "project_id_mismatch",
@@ -124,33 +119,97 @@ describe("test backend guard", () => {
     });
   });
 
-  it("refuses a database URL unless it names the test project exactly", () => {
-    const db = (host: string, user = "postgres") =>
-      `postgresql://${user}:${DB_PASSWORD}@${host}:5432/postgres`;
-    // Some other project: "not the live one" is not enough.
-    expect(refusal({ SUPABASE_DB_URL: db(`db.${OTHER_REF}.supabase.co`) })).toEqual({
+  it.each([
+    ["the test ref under an untrusted domain", `https://${TEST_REF}.attacker.example`],
+    ["the test ref before a look-alike suffix", `https://${TEST_REF}.supabase.co.attacker.example`],
+    ["the test ref as a deeper label", `https://api.${TEST_REF}.supabase.co`],
+    ["a look-alike of the domain", `https://${TEST_REF}.supabase.com`],
+    ["the test ref only in the path", `https://proxy.example.com/${TEST_REF}`],
+    ["credentials in the address", `https://user:${DB_PASSWORD}@${TEST_REF}.supabase.co`],
+    ["a port in the address", `https://${TEST_REF}.supabase.co:8443`],
+    ["a trailing dot on the host", `https://${TEST_REF}.supabase.co.`],
+  ])("refuses a backend address with %s", (_label, value) => {
+    for (const name of ["SUPABASE_URL", "VITE_SUPABASE_URL"]) {
+      expect(refusal({ [name]: value })).toEqual({
+        ok: false,
+        code: "url_host_unproven",
+        variable: name,
+      });
+    }
+  });
+
+  it("accepts a backend address only as https://<test ref>.supabase.co, with or without a path", () => {
+    for (const value of [TEST_URL, `${TEST_URL}/`, `${TEST_URL}/rest/v1`]) {
+      expect(refusal({ SUPABASE_URL: value, VITE_SUPABASE_URL: value })).toEqual({
+        ok: true,
+        projectRef: TEST_REF,
+      });
+    }
+  });
+
+  const db = (host: string, user = "postgres") =>
+    `postgresql://${user}:${DB_PASSWORD}@${host}:5432/postgres?sslmode=require&options=do-not-print`;
+  const POOLER = "aws-0-eu-west-1.pooler.supabase.com";
+
+  it("accepts the direct and the pooler database URL of the test project", () => {
+    expect(refusal({ SUPABASE_DB_URL: db(`db.${TEST_REF}.supabase.co`) })).toMatchObject({
+      ok: true,
+    });
+    expect(refusal({ LOVABLE_DB_MIGRATION_URL: db(POOLER, `postgres.${TEST_REF}`) })).toMatchObject(
+      { ok: true },
+    );
+  });
+
+  it.each([
+    ["another project, direct", db(`db.${OTHER_REF}.supabase.co`)],
+    ["another project, pooler", db(POOLER, `postgres.${OTHER_REF}`)],
+  ])("refuses a database URL of %s", (_label, value) => {
+    expect(refusal({ SUPABASE_DB_URL: value })).toEqual({
       ok: false,
       code: "db_url_not_test_project",
       variable: "SUPABASE_DB_URL",
     });
-    // The test project in the host but another project in the user name.
-    expect(
-      refusal({ SUPABASE_DB_URL: db(`db.${TEST_REF}.supabase.co`, `postgres.${OTHER_REF}`) }),
-    ).toMatchObject({ ok: false, code: "db_url_not_test_project" });
-    // No project ref to be found: cannot be proven, so refused.
-    expect(refusal({ LOVABLE_DB_MIGRATION_URL: db("database.internal") })).toEqual({
-      ok: false,
-      code: "db_url_ref_unproven",
-      variable: "LOVABLE_DB_MIGRATION_URL",
-    });
-    expect(refusal({ SUPABASE_DB_URL: `https://${TEST_REF}.supabase.co` })).toMatchObject({
-      ok: false,
-      code: "db_url_invalid",
-    });
-    expect(refusal({ SUPABASE_DB_URL: "not a url" })).toMatchObject({
-      ok: false,
-      code: "db_url_invalid",
-    });
+  });
+
+  it.each([
+    ["the test ref under an untrusted domain", db(`${TEST_REF}.attacker.example`)],
+    ["a direct host under an untrusted domain", db(`db.${TEST_REF}.attacker.example`)],
+    ["a direct host before a look-alike suffix", db(`db.${TEST_REF}.supabase.co.attacker.example`)],
+    ["a fake pooler domain", db("aws-0-eu-west-1.pooler.attacker.example", `postgres.${TEST_REF}`)],
+    ["a pooler look-alike", db("pooler.supabase.com.attacker.example", `postgres.${TEST_REF}`)],
+    ["a pooler host without a ref in the user name", db(POOLER)],
+    ["a pooler user of another shape", db(POOLER, `${TEST_REF}.postgres`)],
+    ["a pooler user naming two projects", db(POOLER, `postgres.${TEST_REF}.${OTHER_REF}`)],
+    [
+      "a direct host whose user names another project",
+      db(`db.${TEST_REF}.supabase.co`, `postgres.${OTHER_REF}`),
+    ],
+    [
+      "a direct host whose user names the same project",
+      db(`db.${TEST_REF}.supabase.co`, `postgres.${TEST_REF}`),
+    ],
+    ["no project ref at all", db("database.internal")],
+    [
+      "the test ref only in the database name",
+      `postgresql://postgres:${DB_PASSWORD}@database.internal/${TEST_REF}`,
+    ],
+  ])("refuses a database URL with %s", (_label, value) => {
+    for (const name of ["SUPABASE_DB_URL", "LOVABLE_DB_MIGRATION_URL"]) {
+      expect(refusal({ [name]: value })).toEqual({
+        ok: false,
+        code: "db_url_ref_unproven",
+        variable: name,
+      });
+    }
+  });
+
+  it("refuses a database URL that is not a postgres URL or cannot be read", () => {
+    for (const value of [`https://db.${TEST_REF}.supabase.co`, "not a url"]) {
+      expect(refusal({ SUPABASE_DB_URL: value })).toMatchObject({
+        ok: false,
+        code: "db_url_invalid",
+      });
+    }
   });
 
   it.each([
@@ -224,7 +283,7 @@ describe("test backend guard", () => {
         SUPABASE_URL: `https://${OTHER_REF}.supabase.co`,
         VITE_SUPABASE_URL: PRODUCTION_URL,
         LOVABLE_AUTH_TENANT_ID: LIVE_TENANT,
-        SUPABASE_DB_URL: `postgresql://postgres:${DB_PASSWORD}@db.${OTHER_REF}.supabase.co/postgres`,
+        SUPABASE_DB_URL: db(`db.${OTHER_REF}.supabase.co`),
         LOVABLE_API_KEY: "ai-key-do-not-print",
       }),
     );
@@ -253,28 +312,30 @@ describe("test backend guard", () => {
     expect(report).toContain("no connection was opened");
   });
 
-  it("never puts a value into a result, an error or the report", () => {
+  it("never puts a value into a result, an error, a stack or the report", () => {
     const secrets = [
       LIVE_TENANT,
       LIVE_CLIENT,
       TEST_TENANT,
       TEST_CLIENT,
       DB_PASSWORD,
-      "key=do-not-print",
-      "ai-key-do-not-print",
+      "do-not-print",
+      "sslmode",
+      "attacker",
       OTHER_REF,
     ];
     const cases: TestBackendEnv[] = [
       {},
       { SUPABASE_URL: `${PRODUCTION_URL}/?key=do-not-print` },
       { SUPABASE_URL: `https://${OTHER_REF}.supabase.co/?key=do-not-print` },
+      { SUPABASE_URL: `https://${TEST_REF}.attacker.example/?key=do-not-print` },
+      { VITE_SUPABASE_URL: `https://user:${DB_PASSWORD}@${TEST_REF}.supabase.co` },
       { SUPABASE_PROJECT_ID: OTHER_REF },
-      {
-        SUPABASE_DB_URL: `postgresql://postgres:${DB_PASSWORD}@db.${OTHER_REF}.supabase.co/postgres`,
-      },
-      {
-        LOVABLE_DB_MIGRATION_URL: `postgresql://postgres:${DB_PASSWORD}@database.internal/postgres`,
-      },
+      { SUPABASE_DB_URL: db(`db.${OTHER_REF}.supabase.co`) },
+      { SUPABASE_DB_URL: db(`db.${TEST_REF}.attacker.example`) },
+      { SUPABASE_DB_URL: db(`db.${PRODUCTION_PROJECT_REF}.supabase.co`) },
+      { LOVABLE_DB_MIGRATION_URL: db(POOLER, `postgres.${OTHER_REF}`) },
+      { LOVABLE_DB_MIGRATION_URL: db("database.internal") },
       { LOVABLE_AUTH_TENANT_ID: LIVE_TENANT },
       { VITE_LOVABLE_AUTH_CLIENT_ID: LIVE_CLIENT },
       { D2_PRODUCTION_AUTH_TENANT_ID: undefined },
@@ -291,10 +352,10 @@ describe("test backend guard", () => {
         thrown = error instanceof Error ? `${error.message}\n${error.stack ?? ""}` : String(error);
       }
       const output = [
-        JSON.stringify({ ...result, projectRef: null }),
+        JSON.stringify(result),
         formatTestBackendPreflight(result),
-        thrown.split("\n")[0],
-        JSON.stringify(checkTestBackendEnv(env)).replace(TEST_REF, ""),
+        thrown,
+        JSON.stringify(checkTestBackendEnv(env)),
       ].join("\n");
       for (const secret of secrets) expect(output).not.toContain(secret);
       expect(output.toLowerCase()).not.toContain(PRODUCTION_PROJECT_REF);
