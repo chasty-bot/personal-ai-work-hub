@@ -1,6 +1,13 @@
 // Test-only guard for the isolated test backend (D2-2-A). No app code imports this file: it is
-// called only by the launcher of a test run, before anything connects to a backend. It reads the
-// environment it is given and never prints a value; a refusal names the variable only.
+// called only by the preflight command (scripts/test-backend-preflight.ts), which a person runs
+// by hand. It reads the environment it is given, opens no connection, and never prints a value:
+// every finding names a code and a variable only.
+//
+// What it can and cannot prove:
+// - "server" findings describe the environment of the process that runs the check.
+// - "client_build" findings describe the VITE_ settings visible to that same process, which a
+//   build started from it would bake into the browser bundle. They say nothing about a bundle
+//   that was already built or deployed; that needs a look at the deployed app's real requests.
 
 /** The live backend. A test run must never reach it. */
 export const PRODUCTION_PROJECT_REF = "yhscqlflqsshieosknbq";
@@ -8,17 +15,29 @@ export const PRODUCTION_PROJECT_REF = "yhscqlflqsshieosknbq";
 /** The variable in which the tester states the project ref of the test backend. */
 export const TEST_PROJECT_REF_VARIABLE = "D2_TEST_PROJECT_REF";
 
+/**
+ * The live sign-in identifiers, supplied by the tester's secure environment for comparison only.
+ * They are never stored in this repository and never printed.
+ */
+export const PRODUCTION_AUTH_TENANT_VARIABLE = "D2_PRODUCTION_AUTH_TENANT_ID";
+export const PRODUCTION_AUTH_CLIENT_VARIABLE = "D2_PRODUCTION_AUTH_CLIENT_ID";
+
 const REF_PATTERN = /^[a-z0-9]{20}$/;
-const URL_VARIABLES = ["SUPABASE_URL", "VITE_SUPABASE_URL"] as const;
-const ID_VARIABLES = ["SUPABASE_PROJECT_ID", "VITE_SUPABASE_PROJECT_ID"] as const;
+const DB_URL_VARIABLES = ["SUPABASE_DB_URL", "LOVABLE_DB_MIGRATION_URL"] as const;
 /** Every variable that can name a backend. The live ref in any of them refuses the run. */
-const SCANNED_VARIABLES = [
+const REF_SCANNED_VARIABLES = [
   TEST_PROJECT_REF_VARIABLE,
-  ...URL_VARIABLES,
-  ...ID_VARIABLES,
-  "SUPABASE_DB_URL",
-  "LOVABLE_DB_MIGRATION_URL",
+  "SUPABASE_URL",
+  "SUPABASE_PROJECT_ID",
+  "VITE_SUPABASE_URL",
+  "VITE_SUPABASE_PROJECT_ID",
+  ...DB_URL_VARIABLES,
 ] as const;
+const CLIENT_BUILD_PREFIX = "VITE_";
+/** Its presence is reported, not refused: D2-2 must not call AI, and the gates stay closed. */
+const AI_KEY_VARIABLE = "LOVABLE_API_KEY";
+
+export type TestBackendScope = "target" | "server" | "database" | "auth" | "client_build";
 
 export type TestBackendRefusal =
   | "test_ref_missing"
@@ -28,54 +47,193 @@ export type TestBackendRefusal =
   | "url_missing"
   | "url_invalid"
   | "url_not_test_project"
-  | "project_id_mismatch";
+  | "project_id_missing"
+  | "project_id_mismatch"
+  | "db_url_invalid"
+  | "db_url_ref_unproven"
+  | "db_url_not_test_project"
+  | "production_identity_missing"
+  | "identity_missing"
+  | "tenant_is_production"
+  | "client_id_is_production"
+  | "client_server_mismatch";
+
+export type TestBackendFinding = {
+  scope: TestBackendScope;
+  code: TestBackendRefusal;
+  variable: string;
+};
+
+export type TestBackendNotice = { code: "ai_key_present"; variable: string };
+
+export type TestBackendPreflight = {
+  ok: boolean;
+  /** The stated test ref, only when it is usable. A project ref is not a secret. */
+  projectRef: string | null;
+  findings: readonly TestBackendFinding[];
+  notices: readonly TestBackendNotice[];
+  /** Database URL variables that were absent, so nothing could be checked for them. */
+  databaseUrlsAbsent: readonly string[];
+};
 
 export type TestBackendCheck =
   { ok: true; projectRef: string } | { ok: false; code: TestBackendRefusal; variable: string };
 
 export type TestBackendEnv = Readonly<Record<string, string | undefined>>;
 
-function refuse(code: TestBackendRefusal, variable: string): TestBackendCheck {
-  return { ok: false, code, variable };
+function read(env: TestBackendEnv, name: string): string | undefined {
+  const value = env[name]?.trim();
+  return value ? value : undefined;
+}
+
+function scopeOf(name: string): TestBackendScope {
+  if (name === TEST_PROJECT_REF_VARIABLE) return "target";
+  if (name.startsWith(CLIENT_BUILD_PREFIX)) return "client_build";
+  if ((DB_URL_VARIABLES as readonly string[]).includes(name)) return "database";
+  return "server";
+}
+
+/** Project refs named by a database URL: a host label or a part of the user name. */
+function refsInDatabaseUrl(value: string): string[] | null {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (!/^postgres(ql)?:$/.test(url.protocol) || !url.hostname) return null;
+  let user = url.username;
+  try {
+    user = decodeURIComponent(user);
+  } catch {
+    return null;
+  }
+  const tokens = [...url.hostname.split("."), ...user.split(".")].map((t) => t.toLowerCase());
+  return [...new Set(tokens.filter((t) => REF_PATTERN.test(t)))];
 }
 
 /**
- * Passes only when every backend variable points at the stated test project. Anything it cannot
- * prove is refused: a URL whose host does not start with the test ref counts as a refusal.
+ * Checks every setting and reports all refusals. Passes only when each backend variable names the
+ * stated test project exactly and the sign-in identifiers differ from the live ones. Anything it
+ * cannot prove is refused; nothing has a default.
  */
-export function checkTestBackendEnv(env: TestBackendEnv): TestBackendCheck {
-  const stated = env[TEST_PROJECT_REF_VARIABLE]?.trim();
-  if (!stated) return refuse("test_ref_missing", TEST_PROJECT_REF_VARIABLE);
-  if (stated === PRODUCTION_PROJECT_REF) {
-    return refuse("test_ref_is_production", TEST_PROJECT_REF_VARIABLE);
-  }
-  if (!REF_PATTERN.test(stated)) return refuse("test_ref_malformed", TEST_PROJECT_REF_VARIABLE);
+export function runTestBackendPreflight(env: TestBackendEnv): TestBackendPreflight {
+  const findings: TestBackendFinding[] = [];
+  const add = (code: TestBackendRefusal, variable: string, scope = scopeOf(variable)) => {
+    findings.push({ scope, code, variable });
+  };
 
-  for (const name of SCANNED_VARIABLES) {
+  // Target: the tester must state the test project; there is no fallback.
+  let projectRef: string | null = null;
+  const stated = read(env, TEST_PROJECT_REF_VARIABLE);
+  if (!stated) add("test_ref_missing", TEST_PROJECT_REF_VARIABLE);
+  else if (stated.toLowerCase() === PRODUCTION_PROJECT_REF) {
+    add("test_ref_is_production", TEST_PROJECT_REF_VARIABLE);
+  } else if (!REF_PATTERN.test(stated)) add("test_ref_malformed", TEST_PROJECT_REF_VARIABLE);
+  else projectRef = stated;
+
+  // The live ref anywhere refuses, whatever else is set.
+  const liveRefIn = new Set<string>();
+  for (const name of REF_SCANNED_VARIABLES) {
+    if (name === TEST_PROJECT_REF_VARIABLE) continue;
     if (env[name]?.toLowerCase().includes(PRODUCTION_PROJECT_REF)) {
-      return refuse("production_ref_found", name);
+      liveRefIn.add(name);
+      add("production_ref_found", name);
     }
   }
 
-  for (const name of URL_VARIABLES) {
-    const value = env[name]?.trim();
-    if (!value) return refuse("url_missing", name);
-    let url: URL;
-    try {
-      url = new URL(value);
-    } catch {
-      return refuse("url_invalid", name);
+  // Backend address and project id, once for the server and once for the client build.
+  for (const prefix of ["", CLIENT_BUILD_PREFIX]) {
+    const urlName = `${prefix}SUPABASE_URL`;
+    const idName = `${prefix}SUPABASE_PROJECT_ID`;
+    const urlValue = read(env, urlName);
+    if (!urlValue) add("url_missing", urlName);
+    else if (!liveRefIn.has(urlName)) {
+      let url: URL | null = null;
+      try {
+        url = new URL(urlValue);
+      } catch {
+        url = null;
+      }
+      if (!url || url.protocol !== "https:") add("url_invalid", urlName);
+      else if (projectRef && url.hostname.split(".")[0] !== projectRef) {
+        add("url_not_test_project", urlName);
+      }
     }
-    if (url.protocol !== "https:") return refuse("url_invalid", name);
-    if (url.hostname.split(".")[0] !== stated) return refuse("url_not_test_project", name);
+    const idValue = read(env, idName);
+    if (!idValue) add("project_id_missing", idName);
+    else if (!liveRefIn.has(idName) && projectRef && idValue !== projectRef) {
+      add("project_id_mismatch", idName);
+    }
   }
 
-  for (const name of ID_VARIABLES) {
-    const value = env[name]?.trim();
-    if (value && value !== stated) return refuse("project_id_mismatch", name);
+  // Database URLs: when present they must name the test project and no other. "Not the live one"
+  // is not enough.
+  const databaseUrlsAbsent: string[] = [];
+  for (const name of DB_URL_VARIABLES) {
+    const value = read(env, name);
+    if (!value) {
+      databaseUrlsAbsent.push(name);
+      continue;
+    }
+    if (liveRefIn.has(name)) continue;
+    const refs = refsInDatabaseUrl(value);
+    if (!refs) add("db_url_invalid", name);
+    else if (refs.length === 0) add("db_url_ref_unproven", name);
+    else if (projectRef && (refs.length !== 1 || refs[0] !== projectRef)) {
+      add("db_url_not_test_project", name);
+    }
   }
 
-  return { ok: true, projectRef: stated };
+  // Sign-in identity: both live identifiers must be supplied for comparison, and the values in
+  // use must differ from them.
+  const identities = [
+    {
+      suffix: "LOVABLE_AUTH_TENANT_ID",
+      live: PRODUCTION_AUTH_TENANT_VARIABLE,
+      code: "tenant_is_production",
+    },
+    {
+      suffix: "LOVABLE_AUTH_CLIENT_ID",
+      live: PRODUCTION_AUTH_CLIENT_VARIABLE,
+      code: "client_id_is_production",
+    },
+  ] as const;
+  for (const identity of identities) {
+    const live = read(env, identity.live)?.toLowerCase();
+    if (!live) add("production_identity_missing", identity.live, "auth");
+    const server = read(env, identity.suffix)?.toLowerCase();
+    const client = read(env, `${CLIENT_BUILD_PREFIX}${identity.suffix}`)?.toLowerCase();
+    if (!server) add("identity_missing", identity.suffix, "auth");
+    else if (live && server === live) add(identity.code, identity.suffix, "auth");
+    const clientName = `${CLIENT_BUILD_PREFIX}${identity.suffix}`;
+    if (!client) add("identity_missing", clientName);
+    else if (live && client === live) add(identity.code, clientName);
+    else if (server && client !== server) add("client_server_mismatch", clientName);
+  }
+
+  const notices: TestBackendNotice[] = [];
+  if (read(env, AI_KEY_VARIABLE))
+    notices.push({ code: "ai_key_present", variable: AI_KEY_VARIABLE });
+
+  return {
+    ok: findings.length === 0 && projectRef !== null,
+    projectRef,
+    findings,
+    notices,
+    databaseUrlsAbsent,
+  };
+}
+
+/** The first refusal, or the test project ref when every check passes. */
+export function checkTestBackendEnv(env: TestBackendEnv): TestBackendCheck {
+  const result = runTestBackendPreflight(env);
+  const first = result.findings[0];
+  if (first) return { ok: false, code: first.code, variable: first.variable };
+  if (!result.projectRef) {
+    return { ok: false, code: "test_ref_missing", variable: TEST_PROJECT_REF_VARIABLE };
+  }
+  return { ok: true, projectRef: result.projectRef };
 }
 
 /** Throws with the refusal code and the variable name, never a value. */
@@ -85,4 +243,29 @@ export function assertTestBackendEnv(env: TestBackendEnv): string {
     throw new Error(`Test backend refused: ${result.code} (${result.variable})`);
   }
   return result.projectRef;
+}
+
+const SCOPES: readonly TestBackendScope[] = [
+  "target",
+  "server",
+  "database",
+  "auth",
+  "client_build",
+];
+
+/** The report the preflight command prints: codes and variable names only. */
+export function formatTestBackendPreflight(result: TestBackendPreflight): string {
+  const lines = [`Test backend preflight: ${result.ok ? "PASS" : "REFUSED"}`];
+  for (const scope of SCOPES) {
+    const found = result.findings.filter((f) => f.scope === scope);
+    lines.push(`[${scope}] ${found.length === 0 ? "ok" : "refused"}`);
+    for (const finding of found) lines.push(`  - ${finding.code} (${finding.variable})`);
+  }
+  for (const name of result.databaseUrlsAbsent) lines.push(`not checked: ${name} is not set`);
+  for (const notice of result.notices) lines.push(`notice: ${notice.code} (${notice.variable})`);
+  lines.push(
+    "Settings only: no connection was opened. [client_build] covers the VITE_ settings of this",
+    "process, not a bundle that is already built or deployed; check the deployed app's requests.",
+  );
+  return lines.join("\n");
 }

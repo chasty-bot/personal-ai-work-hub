@@ -17,4 +17,6 @@
 
 ## Test backend guard
 
-- `test-backend-guard.ts` is test-only: no app module imports it (enforced by `src/test/test-backend-guard.test.ts`); a test-run launcher calls `assertTestBackendEnv` before any backend connection, and it fails closed; why: a test run must never reach the live backend, and live behaviour must not depend on the guard.
+- `test-backend-guard.ts` is test-only and imports nothing: no app module imports it (enforced by `src/test/test-backend-guard.test.ts`); only `scripts/test-backend-preflight.ts` (`bun run test:backend-preflight`, run by hand, settings only, no connection) calls it; it fails closed with no defaults and reports codes and variable names, never values; why: a test run must never reach the live backend, and live behaviour must not depend on the guard.
+- The guard requires an exact match with the stated test project ref and sign-in identifiers that differ from the live ones supplied in `D2_PRODUCTION_AUTH_*`; its `client_build` findings cover the current `VITE_` settings only, never a built or deployed bundle; why: "not the live ref" proves nothing about an unknown backend.
+- `docs/testing/d2-2-a-test-seed.sql` stays one plain-SQL `DO` block with placeholder addresses only, no psql syntax, no demo-row ids and no function calls (enforced by `src/test/d2-seed-static.test.ts`); why: it must run in any SQL executor, all or nothing, without printing or storing a real address.

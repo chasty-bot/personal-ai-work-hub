@@ -1,7 +1,10 @@
 # D2-2-A 獨立測試 Backend 建置文件
 
-狀態：建置材料（第 1 子工作包）。本文件依 repository 於 HEAD `81c8bb4ccdbaad28da9d4910975fcebcb76393db` 的實際檔案撰寫。
-撰寫過程沒有建立或連線任何 Backend，沒有執行任何 SQL，也沒有讀取任何 secret 的值。
+狀態：建置材料。第 1 子工作包依 HEAD `81c8bb4ccdbaad28da9d4910975fcebcb76393db` 撰寫；本次修訂（P1–P4）依 HEAD `955c6935caf0d586f729d458a383e5443c16dd91` 的檔案修正測試資料腳本、防呆檢查、預檢指令與本文件。
+
+**本文件與相關檔案只是材料準備。獨立的測試 Backend 與登入租戶尚未建立，也沒有任何一項在真實環境驗證過。** 撰寫與修訂過程沒有建立或連線任何 Backend，沒有執行任何 SQL、建置檔或測試資料腳本，沒有登入，也沒有讀取任何 secret 的值。本文件中的指令除非標明「已在本機以記憶體資料測試」，一律未在 Lovable Cloud 或任何 Backend 上執行過。
+
+**環境取得方式未定案**：以 Remix 建立第二個 Lovable 專案的嘗試被平台以「This app uses Lovable Auth, which is not available in the destination workspace」擋下，原因與 Remix 對 Lovable Auth 的相容性仍待 Lovable Support 確認。本文件凡提到「測試 Backend」之處，都不預設它是 Remix、另一個 Lovable 專案或自行建立的 Project。
 
 標記說明：
 
@@ -24,9 +27,9 @@
 ```text
 正式                                  測試（全新、互不相通）
 ------------------------------        ------------------------------
-應用程式（預覽／發佈）                 測試執行程序（獨立啟動、獨立環境變數）
-  │ 平台注入的環境變數                   │ 只由測試啟動器提供的環境變數
-  ▼                                     ▼  啟動前先通過 assertTestBackendEnv
+應用程式（預覽／發佈）                 測試環境（取得方式待確認）
+  │ 平台注入的環境變數                   │ 測試環境自己的設定
+  ▼                                     ▼  登入測試前先通過預檢指令
 Backend yhscqlflqsshieosknbq          Backend <測試 Project Ref>
 登入租戶（正式）                       登入租戶（測試專用）
 真實帳號、示範資料                     僅虛構資料 + 測試者自有的測試帳號
@@ -35,7 +38,7 @@ Backend yhscqlflqsshieosknbq          Backend <測試 Project Ref>
 隔離原則：
 
 1. 測試環境的任何設定都不寫入正式環境讀取的位置（`.env`、`supabase/config.toml`、平台 Secrets）。
-2. 測試執行程序啟動前必須通過防呆檢查（第 8 節），否則不得連線。
+2. 任何登入測試之前必須先通過預檢指令（第 9 節）。
 3. 不複製正式資料、正式人員、正式 Session。
 
 ---
@@ -104,6 +107,7 @@ Backend yhscqlflqsshieosknbq          Backend <測試 Project Ref>
 | ---- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | --------------------- |
 | G-1  | `sandbox_exec` 的 INSERT 收回不在建置檔內 | 根目錄 `AGENTS.md` 明定該收回以資料變更工具執行、不寫成建置檔。該角色是否存在取決於測試 Backend 的類型                  | [待驗證]              |
 | G-2  | 沒有任何真實管理者                        | 九個檔案只建立示範人員。正式環境的第一位管理者不在建置檔內，也不得複製。測試管理者由第 6 節的測試資料腳本建立           | [人工]                |
+| G-7  | 示範資料是否存在                          | 示範資料寫在 0000 內。平台為另一個專案建立結構時是否重新執行建置檔未確認；測試資料腳本已不依賴示範資料                  | [待驗證]              |
 | G-3  | 預設權限可能不同                          | 新 Project 對 `public` 新資料表的預設授權可能與正式 Project 建立時不同。0001、0004、0005 有明確收回，但結果需以查詢核對 | [待驗證]              |
 | G-4  | 沒有套用紀錄表                            | 正式環境的套用紀錄由平台維護。以 psql 逐檔套用不會產生紀錄，需手動記錄檔名、雜湊與時間                                  | [人工]                |
 | G-5  | 資料庫版本                                | 正式環境為 PostgreSQL 17（先前唯讀複查的結果）。測試 Project 應選相同主版本                                             | [人工]                |
@@ -119,10 +123,12 @@ Backend yhscqlflqsshieosknbq          Backend <測試 Project Ref>
 
 1. 一個全新的測試 Backend，Project Ref 不是 `yhscqlflqsshieosknbq`，PostgreSQL 17。
 2. 測試 Backend 的資料庫連線字串，只存在執行套用的那台機器，不進 repository。
-3. 五個測試者自有、可收信的測試電子郵件（第 6 節）。
+3. 六個測試者自有、可收信的測試電子郵件（第 6 節）。
 4. 測試專用的登入設定（第 5 節）。
 
 ### 4.2 套用步驟 [待驗證]
+
+以下 psql 指令只適用於能取得資料庫連線字串的 Backend，未執行過。Lovable Cloud 不提供資料庫密碼；若測試環境是另一個 Lovable 專案，本節不適用，改以第 7 節的只讀查詢核對平台建立的結構。
 
 每一步之前先確認連線目標：
 
@@ -169,7 +175,7 @@ psql "<測試連線字串>" -v ON_ERROR_STOP=1 -1 -f drizzle/migrations/0008_add
 解除方式（擇一，需外部確認，本文件不猜測）：
 
 1. 確認獨立的 Supabase Project 可設定為信任測試登入租戶簽發的權杖，並取得設定步驟。
-2. 改以另一個 Lovable 專案承載測試環境：它自帶獨立的 Lovable Cloud Backend 與登入設定，Project Ref 與租戶都不同。Lovable Cloud 沒有 Supabase Dashboard，所以這條路沒有 Dashboard 手動設定步驟。複製專案時 Backend 與資料如何處理，尚未確認。
+2. 改以另一個 Lovable 專案承載測試環境。官方文件說 Remix 有自己的 Backend、不複製資料列與使用者，但本專案的 Remix 被平台擋下（見文件開頭），**Remix 相容性仍待 Lovable Support 確認**；登入租戶是否為全新也未證實。Lovable Cloud 不提供資料庫密碼，所以這條路不能用 psql：第 4.2 節的套用指令不適用，結構由平台處理的方式尚未確認，示範資料是否存在也未確認。
 
 在 B-1 解除前，可以先完成第 4 節的結構建置與第 7 節的結構驗收，但不得進行任何登入測試。
 
@@ -177,34 +183,70 @@ psql "<測試連線字串>" -v ON_ERROR_STOP=1 -1 -f drizzle/migrations/0008_add
 
 - 測試租戶允許的回呼來源只包含測試執行位置，不包含正式網址。
 - 測試租戶內只建立測試帳號。
-- 測試帳號的電子郵件與第 6 節傳入的五個地址一致，登入時才會由 `link_user_account` 連結。
+- 測試帳號的電子郵件與第 6 節填入腳本的六個地址一致，登入時才會由 `link_user_account` 連結。
+- 建立測試帳號屬於「建立 Auth 使用者」，需要獨立授權（第 14 節）。
 
 ---
 
 ## 6. 測試資料
 
-檔案：`docs/testing/d2-2-a-test-seed.sql`。本工作包沒有執行它。
+檔案：`docs/testing/d2-2-a-test-seed.sql`。**從未執行過**；只做過文字層面的靜態檢查（`src/test/d2-seed-static.test.ts`）與不連資料庫的語法解析。能否在 Lovable Cloud 的 SQL 執行工具中執行、由哪個資料庫角色執行、該角色是否有寫入這些資料表的權限，都是 [待驗證]。
 
-原則：
+### 6.1 原則
 
-- 全部為虛構資料。唯一的真實值是測試者自有的五個測試電子郵件，在執行時以參數傳入，不寫入 repository。
-- 可重複執行：固定 ID、全部為 upsert、單一交易；重跑不會動 `auth_user_id`。
-- 兩層防護：先人工核對連線目標；腳本本身在資料庫內出現「非示範、非測試」人員時拒絕執行。正式資料庫預期會被第二層擋下，但這一點沒有在正式環境查證，不可當作唯一防護。
+- 全部為虛構資料。唯一的真實值是六個測試帳號的電子郵件，檔案內只有佔位符。
+- 純 SQL、單一 `DO` 區塊：不需要 psql，不使用任何變數語法；整個區塊是一個陳述式，全部寫入或全部不寫入。
+- 不回傳資料列、不輸出任何值；拒絕訊息不含電子郵件。
+- 不建立登入帳號，不呼叫 `link_user_account` 或任何程序，不變更資料表、政策、函式或觸發器。
+- 不依賴 0000 的示範資料：測試機構由腳本自己建立。
+- 只新增或更新固定 ID 的資料列；只刪除六位測試人員自己的角色與公司關聯。不更新、不刪除其他資料列。
 
-建立的資料：
+### 6.2 建立的資料
 
-| 類型     | ID 結尾 | 內容                                    | 用途                                   |
-| -------- | ------- | --------------------------------------- | -------------------------------------- |
-| 標記機構 | `…d2c0` | 「D2 測試環境標記（非真實公司）」，停用 | 測試執行時讀取，證明連到的是測試資料庫 |
-| 職位     | `…d2a1` | D2 測試分析員：`ai_analyze`、`log_view` | 可執行分析的一般人員                   |
-| 職位     | `…d2a2` | D2 測試檢視員：`log_view`               | 無分析權限                             |
-| 人員     | `…d2b1` | 測試管理者（角色 admin）                | 管理者路徑                             |
-| 人員     | `…d2b2` | 測試分析員，公司 `…00c1`、`…00c2`       | 一般分析路徑、跨公司拒絕               |
-| 人員     | `…d2b3` | 測試檢視員，公司 `…00c1`                | 無 `ai_analyze` 的拒絕                 |
-| 人員     | `…d2b4` | 測試停用人員                            | 停用帳號的拒絕                         |
-| 人員     | `…d2b5` | 測試無公司分析員                        | 有權限但無公司的拒絕                   |
+| 類型     | ID 結尾 | 內容                                                                                                        |
+| -------- | ------- | ----------------------------------------------------------------------------------------------------------- |
+| 標記機構 | `…d2c0` | 「D2 測試環境標記（非真實公司）」，停用，沒有任何工作                                                       |
+| 機構     | `…d2c1` | D2 測試診所甲（虛構）                                                                                       |
+| 機構     | `…d2c2` | D2 測試診所乙（虛構）                                                                                       |
+| 機構     | `…d2c3` | D2 測試公司丙（虛構）；除管理者外沒有任何測試人員                                                           |
+| 職位     | `…d2a1` | D2 測試分析員：`ai_analyze`、`log_view`                                                                     |
+| 職位     | `…d2a2` | D2 測試檢視員：`log_view`                                                                                   |
+| 職位     | `…d2a3` | D2 測試管理類人員：`task_edit`、`task_delete`、`member_manage`、`ai_approve`、`log_view`，沒有 `ai_analyze` |
 
-公司關聯使用 0000 建立的示範機構。
+| 人員             | ID 結尾 | 角色  | 職位       | 機構                                   | 測試目的                                                                               |
+| ---------------- | ------- | ----- | ---------- | -------------------------------------- | -------------------------------------------------------------------------------------- |
+| 測試管理者       | `…d2b1` | admin | 檢視員     | 無關聯（管理者依既有規則可讀全部機構） | 只用於管理者路徑。管理者依 `has_permission` 擁有全部權限，**不得用來驗證任何拒絕情境** |
+| 測試分析員       | `…d2b2` | user  | 分析員     | 甲、乙                                 | 有 `ai_analyze` 的一般路徑；丙不在範圍內，用於跨機構拒絕                               |
+| 測試檢視員       | `…d2b3` | user  | 檢視員     | 甲、標記                               | 沒有 `ai_analyze` 的拒絕；登入後讀取標記機構                                           |
+| 測試停用人員     | `…d2b4` | user  | 分析員     | 甲                                     | 停用帳號的拒絕                                                                         |
+| 測試無公司分析員 | `…d2b5` | user  | 分析員     | 無                                     | 有權限但沒有機構的拒絕                                                                 |
+| 測試管理類人員   | `…d2b6` | user  | 管理類人員 | 甲、乙、標記                           | 有管理類權限但沒有 `ai_analyze` 的拒絕，不依賴管理者角色                               |
+
+標記機構只關聯到沒有 `ai_analyze` 的測試人員，所以不會進入任何非管理者帳號的分析範圍。管理者的範圍一定包含它；分析流程是否排除停用機構未確認。
+
+誰讀得到測試機構：依既有 RLS，只有被關聯的測試人員與管理者。腳本沒有放寬任何人的權限。在全新的測試資料庫中，示範人員沒有連結任何登入帳號，所以實際能登入讀取的只有測試帳號 [待驗證]。
+
+腳本不建立任務。兩個開關關閉時不需要任務資料；之後若要測試分析內容，另行準備並另行授權。
+
+### 6.3 重複執行
+
+- 相同電子郵件重跑：沒有任何變化，已建立的登入連結保留。
+- 某位人員的電子郵件改了再重跑：該人員的 `auth_user_id` 清為空值，不留下與舊帳號的連結；下次登入時重新連結。
+- 角色與公司關聯每次以「先刪除六位測試人員自己的、再寫入」的方式重建。
+
+### 6.4 執行前檢查（執行本身需要獨立授權）
+
+1. 預檢指令通過（第 9 節）。
+2. 以只讀查詢確認連線目標是測試 Backend（第 11 節第 2 步）。
+3. 記錄各資料表的列數作為基準（第 11 節第 5 步）。
+4. 在**私人副本**中把「TEST ACCOUNT E-MAILS」區塊的六個佔位符換成測試帳號的電子郵件。副本不得提交到 repository；電子郵件不得貼到任何對話或 AI 工具。
+5. 整個檔案作為一個陳述式執行。
+
+腳本自己的拒絕條件：佔位符未替換；地址格式不正確；六個地址有重複；資料庫內有「非示範（`@example.com`）、非本腳本」的人員；測試地址已被其他人員使用。最後第二項只是第二層防護：正式資料庫是否會被它擋下沒有查證過，不能取代第 2 步。
+
+### 6.5 測試帳號的六個電子郵件
+
+對應的是測試登入租戶內的六個測試帳號，由測試者自行建立與保管。檔案中的佔位符格式為 `replace-<角色>@d2-seed-placeholder.invalid`。
 
 ---
 
@@ -254,50 +296,82 @@ G-1：若測試 Backend 存在 `sandbox_exec` 角色，上面的權限查詢必�
 
 本節沒有讀取任何值。
 
-| 變數名稱                                                                                                                        | 讀取位置                                              | 用途                                              | 測試環境                             |
-| ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------- | ------------------------------------ |
-| `SUPABASE_URL`                                                                                                                  | `auth-middleware.ts`、`client.ts`、`client.server.ts` | 伺服器端 Backend 位址                             | 必須指向測試 Project                 |
-| `SUPABASE_PUBLISHABLE_KEY`                                                                                                      | `auth-middleware.ts`、`client.ts`                     | 伺服器端公開金鑰                                  | 測試 Project 的金鑰                  |
-| `SUPABASE_SERVICE_ROLE_KEY`                                                                                                     | `client.server.ts`                                    | service role（`link_user_account` 與 agent 程序） | 測試 Project 的金鑰                  |
-| `VITE_SUPABASE_URL`                                                                                                             | `client.ts`                                           | 瀏覽器端 Backend 位址（建置時寫入）               | 必須指向測試 Project                 |
-| `VITE_SUPABASE_PUBLISHABLE_KEY`                                                                                                 | `client.ts`                                           | 瀏覽器端公開金鑰（建置時寫入）                    | 測試 Project 的金鑰                  |
-| `SUPABASE_PROJECT_ID`、`VITE_SUPABASE_PROJECT_ID`                                                                               | `.env`（`src` 內無引用）                              | Project Ref                                       | 若設定，必須等於測試 Ref             |
-| `LOVABLE_AUTH_TENANT_ID`、`LOVABLE_AUTH_CLIENT_ID`、`LOVABLE_AUTH_CLIENT_SECRET`、`LOVABLE_AUTH_SECRET`                         | 登入套件（`@lovable.dev/lovable-auth-js`）            | 登入租戶與 Cookie 簽章                            | 測試租戶專用值                       |
-| `VITE_LOVABLE_AUTH_TENANT_ID`、`VITE_LOVABLE_AUTH_CLIENT_ID`                                                                    | `.env`（瀏覽器端登入）                                | 瀏覽器端登入設定                                  | 測試租戶專用值                       |
-| `LOVABLE_AUTH_BASE_URL`、`LOVABLE_AUTH_TRUSTED_ORIGINS`、`LOVABLE_AUTH_SERVICE_CLIENT_ID`、`LOVABLE_AUTH_SERVICE_CLIENT_SECRET` | 登入套件（選用）                                      | 登入基底網址、信任來源、服務憑證                  | 視測試租戶需要；是否已設定未確認     |
-| `LOVABLE_API_KEY`                                                                                                               | AI 套件（`src` 內無直接引用）                         | AI Gateway                                        | 測試執行程序不得提供；D2-2 不呼叫 AI |
-| `LOVABLE_CRON_SECRET`、`LOVABLE_CRON_SECRET_PREVIOUS`                                                                           | `cron-auth.ts`                                        | 排程驗證                                          | 不需要                               |
-| `LOVABLE_DB_MIGRATION_URL`                                                                                                      | `drizzle.config.ts`                                   | 平台套用建置檔的連線                              | 不得使用（B-2）                      |
-| `SUPABASE_DB_URL`                                                                                                               | 無（`AGENTS.md` 禁止應用程式使用）                    | 資料庫直連                                        | 不得提供給應用程式                   |
-| `SUPABASE_ANON_KEY`、`SUPABASE_JWKS`、`SUPABASE_PUBLISHABLE_KEYS`、`SUPABASE_SECRET_KEYS`                                       | 平台 Secrets（`src` 內無引用）                        | 平台用途                                          | 不需要                               |
-| `D2_TEST_PROJECT_REF`                                                                                                           | `src/lib/test-backend-guard.ts`（新增）               | 測試者聲明的測試 Project Ref                      | 測試專用，正式環境不設定             |
+| 變數名稱                                                                                                                        | 讀取位置                                              | 用途                                              | 測試環境                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------- | --------------------------------------------------------- |
+| `SUPABASE_URL`                                                                                                                  | `auth-middleware.ts`、`client.ts`、`client.server.ts` | 伺服器端 Backend 位址                             | 必須指向測試 Project                                      |
+| `SUPABASE_PUBLISHABLE_KEY`                                                                                                      | `auth-middleware.ts`、`client.ts`                     | 伺服器端公開金鑰                                  | 測試 Project 的金鑰                                       |
+| `SUPABASE_SERVICE_ROLE_KEY`                                                                                                     | `client.server.ts`                                    | service role（`link_user_account` 與 agent 程序） | 測試 Project 的金鑰                                       |
+| `VITE_SUPABASE_URL`                                                                                                             | `client.ts`                                           | 瀏覽器端 Backend 位址（建置時寫入）               | 必須指向測試 Project                                      |
+| `VITE_SUPABASE_PUBLISHABLE_KEY`                                                                                                 | `client.ts`                                           | 瀏覽器端公開金鑰（建置時寫入）                    | 測試 Project 的金鑰                                       |
+| `SUPABASE_PROJECT_ID`、`VITE_SUPABASE_PROJECT_ID`                                                                               | `.env`（`src` 內無引用）                              | Project Ref                                       | 預檢必填，必須等於測試 Ref                                |
+| `LOVABLE_AUTH_TENANT_ID`、`LOVABLE_AUTH_CLIENT_ID`、`LOVABLE_AUTH_CLIENT_SECRET`、`LOVABLE_AUTH_SECRET`                         | 登入套件（`@lovable.dev/lovable-auth-js`）            | 登入租戶與 Cookie 簽章                            | 測試租戶專用值                                            |
+| `VITE_LOVABLE_AUTH_TENANT_ID`、`VITE_LOVABLE_AUTH_CLIENT_ID`                                                                    | `.env`（瀏覽器端登入）                                | 瀏覽器端登入設定                                  | 測試租戶專用值                                            |
+| `LOVABLE_AUTH_BASE_URL`、`LOVABLE_AUTH_TRUSTED_ORIGINS`、`LOVABLE_AUTH_SERVICE_CLIENT_ID`、`LOVABLE_AUTH_SERVICE_CLIENT_SECRET` | 登入套件（選用）                                      | 登入基底網址、信任來源、服務憑證                  | 視測試租戶需要；是否已設定未確認                          |
+| `LOVABLE_API_KEY`                                                                                                               | AI 套件（`src` 內無直接引用）                         | AI Gateway                                        | D2-2 不呼叫 AI；存在時預檢會提示                          |
+| `LOVABLE_CRON_SECRET`、`LOVABLE_CRON_SECRET_PREVIOUS`                                                                           | `cron-auth.ts`                                        | 排程驗證                                          | 不需要                                                    |
+| `LOVABLE_DB_MIGRATION_URL`                                                                                                      | `drizzle.config.ts`                                   | 平台套用建置檔的連線                              | 不得使用（B-2）                                           |
+| `SUPABASE_DB_URL`                                                                                                               | 無（`AGENTS.md` 禁止應用程式使用）                    | 資料庫直連                                        | 不得提供給應用程式                                        |
+| `SUPABASE_ANON_KEY`、`SUPABASE_JWKS`、`SUPABASE_PUBLISHABLE_KEYS`、`SUPABASE_SECRET_KEYS`                                       | 平台 Secrets（`src` 內無引用）                        | 平台用途                                          | 不需要                                                    |
+| `D2_TEST_PROJECT_REF`                                                                                                           | `src/lib/test-backend-guard.ts`（經預檢指令）         | 測試者聲明的測試 Project Ref                      | 測試專用，正式環境不設定                                  |
+| `D2_PRODUCTION_AUTH_TENANT_ID`、`D2_PRODUCTION_AUTH_CLIENT_ID`                                                                  | `src/lib/test-backend-guard.ts`（經預檢指令）         | 正式登入租戶與用戶端識別值，只供比對              | 由測試者的安全環境設定提供；不寫入 repository、不貼到對話 |
 
 ---
 
-## 9. 防呆檢查設計
+## 9. 防呆檢查與預檢指令
 
-檔案：`src/lib/test-backend-guard.ts`，測試：`src/test/test-backend-guard.test.ts`。
+檔案：`src/lib/test-backend-guard.ts`（純檢查，沒有任何匯入）、`scripts/test-backend-preflight.ts`（預檢指令）、測試 `src/test/test-backend-guard.test.ts`。
 
-行為：`assertTestBackendEnv(env)` 只有在下列條件全部成立時才通過，否則丟出只含原因代碼與變數名稱的錯誤，不含任何值。
+### 9.1 使用方式
 
-1. `D2_TEST_PROJECT_REF` 已設定、格式為 20 碼小寫英數字、且不是 `yhscqlflqsshieosknbq`。
-2. `SUPABASE_URL`、`VITE_SUPABASE_URL`、`SUPABASE_PROJECT_ID`、`VITE_SUPABASE_PROJECT_ID`、`SUPABASE_DB_URL`、`LOVABLE_DB_MIGRATION_URL`、`D2_TEST_PROJECT_REF` 任一個的值都不含正式 Ref（不分大小寫）。
-3. `SUPABASE_URL` 與 `VITE_SUPABASE_URL` 都存在、為 https、主機名稱的第一段等於聲明的測試 Ref。
-4. 兩個 Project ID 變數若存在，必須等於聲明的測試 Ref。
+```text
+bun run test:backend-preflight
+```
 
-無法證明的情況一律拒絕。例如位址的主機名稱不含 Project Ref 時會被拒絕，而不是放行。
+- 只在有人明確執行時才讀取該執行程序的環境。沒有接入應用程式或伺服器的啟動流程。
+- 只檢查設定：不連資料庫、不登入、不發出任何網路請求、不呼叫 RPC 或 AI Gateway。
+- 輸出只有 `PASS`／`REFUSED`、原因代碼與變數名稱，不含任何值；任何拒絕時結束代碼為 1。
+- 規則已在本機以記憶體資料測試。指令本身**沒有在測試環境執行過**：執行程序能否取得與伺服器相同的環境變數、`bun` 是否會自動載入專案的 `.env`，在測試環境中都是 [待驗證]。
+- 在正式專案執行應該被拒絕（`D2_TEST_PROJECT_REF` 未設定），這是預期行為；本次沒有在正式專案執行它。
 
-對正式環境的影響：無。
+### 9.2 需要的環境變數（只列名稱）
 
-- 沒有任何應用程式模組匯入這個檔案；測試檔內有一項檢查會在出現匯入時失敗。
-- 它不會在預覽或發佈的應用程式中執行，正式環境也不需要設定 `D2_TEST_PROJECT_REF`。
-- 它只會由 D2-2-A-2 要建立的測試啟動器在連線前呼叫；本工作包沒有建立啟動器。
+| 範圍       | 變數名稱                                                       | 規則                                                                                                                             |
+| ---------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| 目標       | `D2_TEST_PROJECT_REF`                                          | 必填；20 碼小寫英數字；不得是 `yhscqlflqsshieosknbq`。沒有預設值                                                                 |
+| 伺服器     | `SUPABASE_URL`                                                 | 必填；https；主機名稱第一段必須等於測試 Ref                                                                                      |
+| 伺服器     | `SUPABASE_PROJECT_ID`                                          | 必填；必須等於測試 Ref                                                                                                           |
+| 資料庫     | `SUPABASE_DB_URL`、`LOVABLE_DB_MIGRATION_URL`                  | 選填；若存在，位址中找到的 Project Ref 必須恰好只有測試 Ref。找不到 Ref 或出現其他 Ref 都拒絕。未設定時報告會列為「not checked」 |
+| 登入       | `D2_PRODUCTION_AUTH_TENANT_ID`、`D2_PRODUCTION_AUTH_CLIENT_ID` | 必填；正式環境的識別值，只供比對。未提供即拒絕，不猜測                                                                           |
+| 登入       | `LOVABLE_AUTH_TENANT_ID`、`LOVABLE_AUTH_CLIENT_ID`             | 必填；必須與正式識別值不同                                                                                                       |
+| 瀏覽器建置 | `VITE_SUPABASE_URL`、`VITE_SUPABASE_PROJECT_ID`                | 與伺服器相同的規則                                                                                                               |
+| 瀏覽器建置 | `VITE_LOVABLE_AUTH_TENANT_ID`、`VITE_LOVABLE_AUTH_CLIENT_ID`   | 必填；與正式識別值不同，且與伺服器端的值相同                                                                                     |
+| 提示       | `LOVABLE_API_KEY`                                              | 存在時只提示，不拒絕（平台可能固定提供）；D2-2 不得呼叫 AI                                                                       |
 
-限制（防呆檢查做不到的）：
+上述任何一個變數的值含有正式 Ref（不分大小寫）即拒絕。
 
-- 無法證明金鑰屬於測試 Project。這一點由連線後讀取第 6 節的標記機構 `…d2c0` 補足：讀不到就停止。
-- 無法檢查登入租戶是否為測試租戶，因為租戶 ID 沒有可辨識的格式。由第 5.3 節的人工確認負責。
-- 測試 Backend 的位址若不是「Project Ref 開頭的主機名稱」，檢查會拒絕；屆時需依實際格式調整檢查並補測試。[待驗證]
+正式識別值的提供方式：由測試者在測試環境的安全設定中以 `D2_PRODUCTION_AUTH_TENANT_ID`、`D2_PRODUCTION_AUTH_CLIENT_ID` 提供。不寫入 repository，不寫入程式碼，不貼到對話。平台的 Secrets 是否會出現在執行預檢指令的環境中是 [待驗證]。
+
+### 9.3 拒絕原因代碼
+
+`test_ref_missing`、`test_ref_malformed`、`test_ref_is_production`、`production_ref_found`、`url_missing`、`url_invalid`、`url_not_test_project`、`project_id_missing`、`project_id_mismatch`、`db_url_invalid`、`db_url_ref_unproven`、`db_url_not_test_project`、`production_identity_missing`、`identity_missing`、`tenant_is_production`、`client_id_is_production`、`client_server_mismatch`。
+
+### 9.4 伺服器設定與瀏覽器建置設定的差別
+
+- `[server]`、`[database]`、`[auth]` 描述的是執行預檢指令那個程序的環境。
+- `[client_build]` 描述的是同一個程序看得到的 `VITE_` 設定，也就是「從這個環境開始建置」時會寫入瀏覽器程式的值。
+- **預檢指令無法驗證已經建置或已經部署的瀏覽器程式連到哪裡。** 這一點必須在部署後以實際請求的目的地核對（第 11 節第 8 步），預檢通過不能取代它。
+
+### 9.5 對正式環境的影響：無
+
+- 沒有任何應用程式模組匯入防呆檢查；測試檔內有一項檢查會在出現匯入時失敗，另一項檢查確認 `package.json` 的其他指令沒有引用預檢指令。
+- 預檢指令在 `src/` 之外，不會進入應用程式的建置結果。
+- 正式環境不需要設定任何 `D2_` 變數。
+
+### 9.6 做不到的事
+
+- 無法證明金鑰屬於測試 Project。由登入後讀取標記機構補足（第 11 節第 7 步）。
+- 無法證明提供的「正式識別值」真的是正式值；提供錯誤的值會讓比對失去意義。由第 11 節第 3 步的人工核對負責。
+- 測試 Backend 的位址若不是「Project Ref 開頭的主機名稱」，檢查會拒絕；屆時需依實際格式調整並補測試。[待驗證]
 
 ---
 
@@ -311,74 +385,102 @@ G-1：若測試 Backend 存在 `sandbox_exec` 角色，上面的權限查詢必�
 | `drizzle/migrations/` 與 `_journal.json`               | 否               | 只讀取           |
 | `src/integrations/**`（登入、Session、Backend client） | 否               | 不修改           |
 
-測試設定只存在於測試啟動器提供給測試執行程序的環境變數中。若需要檔案，使用 `.env.test.local`：`.gitignore` 已排除 `.env.*` 與 `*.local`，不會進入 repository；開發伺服器與建置流程是否會自動載入這個檔名尚未確認，所以 D2-2-A-2 必須以明確指定的方式載入，不依賴自動載入。
+測試設定只存在於測試環境自己的設定中，不寫入本專案的 `.env`、`supabase/config.toml` 或平台 Secrets。若需要檔案，使用 `.env.test.local`：`.gitignore` 已排除 `.env.*` 與 `*.local`，不會進入 repository；它是否會被自動載入尚未確認。
 
-本工作包的檔案變更見第 13 節，全部是新增檔案，加上 `src/lib/AGENTS.md` 的一條規則。
+檔案變更見第 13 節。`package.json` 只新增一條 `test:backend-preflight` 指令，既有指令沒有變動。
 
 ---
 
-## 11. 連線隔離檢查（建立後、測試前）[待驗證]
+## 11. 建立後的驗收順序 [待驗證]
 
-依序執行，任何一項不符即停止：
+依序執行，任何一步符合停止條件即停止，不往下做。每一類動作需要各自的授權（第 14 節）。
 
-1. 防呆檢查通過（第 9 節）。
-2. 以測試金鑰讀取標記機構 `00000000-0000-4000-8000-00000000d2c0`，必須存在。
-3. 測試資料庫中 `select count(*) from public.users where lower(email) not like '%@example.com'` 等於 5（第 6 節的五位測試人員）。
-4. 測試執行程序的環境中沒有 `LOVABLE_API_KEY`。
-5. 測試執行位置的網址不是正式的預覽或發佈網址。
-6. AI 分析入口的兩個開關在測試使用的程式碼中仍為 `false`（`src/lib/ai-agent-analysis.server.ts`）。
+| #   | 項目                          | 前置條件       | 性質                             | 停止條件                                                                                 |
+| --- | ----------------------------- | -------------- | -------------------------------- | ---------------------------------------------------------------------------------------- |
+| 1   | Backend Ref 獨立              | 測試環境已建立 | 只讀                             | Ref 等於 `yhscqlflqsshieosknbq`                                                          |
+| 2   | 結構、RLS、權限、函式、觸發器 | 1              | 只讀（第 7 節查詢）              | 與第 15 節的數量或權限不符                                                               |
+| 3   | 登入租戶與用戶端識別值        | 1              | 只讀，人工比對是否相同，不記錄值 | 與正式相同，或登入頁主機名稱與正式相同                                                   |
+| 4   | Secrets                       | 1              | 只讀，只看名稱                   | 有任何值指向正式服務                                                                     |
+| 5   | 人員資料與列數基準            | 2              | 只讀                             | 出現非 `@example.com` 的人員                                                             |
+| 6   | 預檢指令                      | 1、3、4        | 只讀，不連線                     | 結果為 `REFUSED`                                                                         |
+| 7   | 測試資料腳本                  | 2–6；獨立授權  | 寫入                             | 腳本拒絕；寫入後列數與第 6.2 節不符                                                      |
+| 8   | 建立測試帳號                  | 3；獨立授權    | 寫入（登入租戶）                 | 租戶不是測試租戶                                                                         |
+| 9   | 真實登入（兩個開關關閉）      | 7、8；獨立授權 | 寫入：連結 `auth_user_id`        | 登入頁主機與正式相同；連結到非測試人員；讀不到標記機構 `…d2c0`（檢視員或管理類人員帳號） |
+| 10  | 請求追蹤                      | 9              | 只讀                             | 任何請求的目的地含正式 Ref                                                               |
+| 11  | 資料庫稽核                    | 9              | 只讀                             | 與第 5 步基準相比，測試人員以外的資料列有變動；`agent_runs` 不為零                       |
+
+全程：AI 分析入口的兩個開關在測試使用的程式碼中仍為 `false`（`src/lib/ai-agent-analysis.server.ts`）；測試執行位置的網址不是正式的預覽或發佈網址。
 
 ---
 
 ## 12. 回復與清理
 
-- 首選：刪除整個測試 Project。測試環境不含任何需要保留的資料。[人工]
-- 只清除測試人員（保留結構）時，在測試資料庫執行：
+- 首選：刪除整個測試環境。測試環境不含任何需要保留的資料。[人工]
+- 只清除測試資料（保留結構）時，在測試資料庫執行下列陳述式。**未執行過**；屬於寫入，需要獨立授權。它只刪除第 6.2 節固定 ID 的資料列：
 
 ```sql
-begin;
-delete from public.users where id in (
-  '00000000-0000-4000-8000-00000000d2b1', '00000000-0000-4000-8000-00000000d2b2',
-  '00000000-0000-4000-8000-00000000d2b3', '00000000-0000-4000-8000-00000000d2b4',
-  '00000000-0000-4000-8000-00000000d2b5');
-delete from public.positions where id in (
-  '00000000-0000-4000-8000-00000000d2a1', '00000000-0000-4000-8000-00000000d2a2');
-delete from public.companies where id = '00000000-0000-4000-8000-00000000d2c0';
-commit;
+do $cleanup$
+begin
+  delete from public.users where id in (
+    '00000000-0000-4000-8000-00000000d2b1', '00000000-0000-4000-8000-00000000d2b2',
+    '00000000-0000-4000-8000-00000000d2b3', '00000000-0000-4000-8000-00000000d2b4',
+    '00000000-0000-4000-8000-00000000d2b5', '00000000-0000-4000-8000-00000000d2b6');
+  delete from public.positions where id in (
+    '00000000-0000-4000-8000-00000000d2a1', '00000000-0000-4000-8000-00000000d2a2',
+    '00000000-0000-4000-8000-00000000d2a3');
+  delete from public.companies where id in (
+    '00000000-0000-4000-8000-00000000d2c0', '00000000-0000-4000-8000-00000000d2c1',
+    '00000000-0000-4000-8000-00000000d2c2', '00000000-0000-4000-8000-00000000d2c3');
+end
+$cleanup$;
 ```
 
-人員的角色與公司關聯會連帶刪除；其建立的任務、執行紀錄的建立者欄位會變成空值。
+人員的角色與公司關聯會連帶刪除。若測試期間在測試機構下建立了任務，機構的刪除會被外鍵擋下、整個區塊不生效；需先處理那些任務。
 
-- Repository 端的回復：刪除第 13 節列出的新增檔案，並移除 `src/lib/AGENTS.md` 最後的「Test backend guard」一節。沒有任何正式設定需要還原。
+- Repository 端的回復：還原第 13 節列出的檔案。沒有任何正式設定需要還原。
 - 測試帳號：在測試租戶內刪除。[人工]
 
 ---
 
-## 13. 本工作包的檔案變更
+## 13. 檔案變更
 
-新增：
+第 1 子工作包（新增）：
 
 - `docs/testing/D2-2-A-isolated-backend-setup.md`（本文件）
 - `docs/testing/d2-2-a-test-seed.sql`（未執行）
 - `src/lib/test-backend-guard.ts`
 - `src/test/test-backend-guard.test.ts`
+- `src/lib/AGENTS.md`：一條關於防呆檢查的規則
 
-修改：
+本次修訂（P1–P4）：
 
-- `src/lib/AGENTS.md`：新增一條關於防呆檢查的規則。
+- 修改 `docs/testing/d2-2-a-test-seed.sql`：改為不依賴 psql 與示範資料的單一區塊（第 6 節）。
+- 修改 `src/lib/test-backend-guard.ts`、`src/test/test-backend-guard.test.ts`：精確比對測試 Ref、登入識別值比對、分範圍報告（第 9 節）。
+- 新增 `scripts/test-backend-preflight.ts`，`package.json` 新增指令 `test:backend-preflight`。
+- 新增 `src/test/d2-seed-static.test.ts`：測試資料腳本的靜態檢查。
+- 修改 `src/lib/AGENTS.md` 與本文件。
 
 ---
 
-## 14. 測試 Project 建立後的操作清單
+## 14. 測試環境建立後的操作清單與授權
 
-1. [人工] 建立測試 Backend（PostgreSQL 17），記下 Project Ref，確認不是 `yhscqlflqsshieosknbq`。
-2. [人工] 解除 B-1：確認登入權杖在該 Backend 上可用的方式（第 5.2 節）。
-3. [人工] 建立測試登入設定與五個測試帳號（第 5.3 節）。
-4. [待驗證] 核對九個檔案的雜湊，依第 4.2 節逐檔套用並記錄。
-5. [待驗證] 執行第 7 節的驗收查詢，全部符合預期。
-6. [待驗證] 執行 `d2-2-a-test-seed.sql`，傳入五個測試電子郵件。
-7. [待驗證] 準備測試執行程序的環境變數（第 8 節），含 `D2_TEST_PROJECT_REF`。
-8. [待驗證] 通過第 11 節的六項隔離檢查。
+以下每一類動作都需要使用者各自明確授權；一類的授權不涵蓋另一類。
+
+| 類別             | 內容                                 | 本文件的步驟                   |
+| ---------------- | ------------------------------------ | ------------------------------ |
+| 只讀檢查         | 結構、權限、列數、設定名稱、預檢指令 | 第 11 節第 1–6、10、11 步      |
+| 寫入測試資料     | 執行 `d2-2-a-test-seed.sql`、清理    | 第 11 節第 7 步、第 12 節      |
+| 建立 Auth 使用者 | 在測試租戶建立六個測試帳號           | 第 11 節第 8 步                |
+| 真實登入         | 以測試帳號登入，產生帳號連結         | 第 11 節第 9 步                |
+| Session／RPC     | 登入後呼叫任何程序或 Server Function | 不在本文件範圍                 |
+| AI Gateway       | 任何 AI 呼叫、開啟任一開關           | 不在本文件範圍；D2-2 不呼叫 AI |
+
+前置：
+
+1. [待 Lovable Support 確認] Remix 與 Lovable Auth 的相容性，以及測試環境的取得方式。
+2. [人工] 取得測試環境，記下 Project Ref，確認不是 `yhscqlflqsshieosknbq`。
+3. [人工] 解除 B-1（第 5.2 節）。
+4. 之後依第 11 節的順序進行。
 
 ## 15. 驗收標準
 
@@ -386,14 +488,14 @@ commit;
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 結構     | 12 張資料表全部啟用 RLS；20 條政策；20 個函式；2 個觸發器（3 個事件）                                                                                            |
 | 權限     | `anon` 對 `public` 資料表無任何權限；`agent_run_keys` 對 `authenticated`、`service_role` 無權限；agent 寫入程序與 `link_user_account` 只有 `service_role` 可執行 |
-| 資料     | 只有 0000 的示範資料與第 6 節的測試資料；沒有任何來自正式環境的資料列                                                                                            |
-| 隔離     | 第 11 節六項全部通過；正式 Project Ref 不出現在測試執行程序的任何變數中                                                                                          |
+| 資料     | 只有 0000 的示範資料（若平台有建立）與第 6.2 節的測試資料；沒有任何來自正式環境的資料列                                                                          |
+| 隔離     | 第 11 節全部通過；正式 Project Ref 與正式登入識別值不出現在測試環境的設定中                                                                                      |
 | 正式環境 | `.env`、`supabase/config.toml`、平台 Secrets、九個建置檔與 `src/integrations/**` 無任何變更                                                                      |
 | 開關     | `ANALYSIS_ENTRY_ENABLED` 與 `ANALYSIS_IDENTITY_CHECK_DECIDED` 仍為 `false`                                                                                       |
 
-## 16. D2-2-A-2 的前置條件
+## 16. 下一個子工作包的前置條件
 
-1. 測試 Backend 已建立，並提供其 Project Ref（非機密）。
-2. B-1 已解除，且有書面的設定方式。
-3. 第 14 節第 4–6 步由使用者明確授權後執行。
-4. 測試啟動器的設計獲得核准：如何載入測試環境變數、在哪個連接埠執行、如何保證不影響預覽用的開發伺服器。
+1. Lovable Support 已回覆 Remix 與 Lovable Auth 的相容性，測試環境的取得方式已定案。
+2. 測試環境已建立，並提供其 Project Ref（非機密）。
+3. B-1 已解除，且有書面的設定方式。
+4. 第 14 節各類動作由使用者分別明確授權後執行。
