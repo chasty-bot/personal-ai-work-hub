@@ -14,3 +14,7 @@
 - Workflow outcomes: `failed` only when the runner reports `not_started` or an answer came back and was refused; any other AI error is `unknown`; nothing is retried; an unconfirmed `complete`/`fail` is looked up once (owner-bound) or reported `unconfirmed`, never closed again; why: a run may be charged or already saved.
 - Start errors: only SQLSTATE 42501/22023 or `{ok:false}` count as a clear refusal, `RepoNotSentError` as not sent; everything else is `WorkflowStartAmbiguousError` with no AI call, no closing call, no second start; why: a run may exist whose id is unknown.
 - `agent_runs.request_id` takes only the provider's HTTP request id (`providerHttpRequestId`), never the answer id, a gateway run id or a trace id; unknown token counts stay null, never 0; refused answers are closed with `rawResponse: null` and a fixed message through `sanitiseErrorMessage`; why: usage records must not hold guessed or sensitive values.
+
+## Test backend guard
+
+- `test-backend-guard.ts` is test-only: no app module imports it (enforced by `src/test/test-backend-guard.test.ts`); a test-run launcher calls `assertTestBackendEnv` before any backend connection, and it fails closed; why: a test run must never reach the live backend, and live behaviour must not depend on the guard.
