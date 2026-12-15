@@ -618,6 +618,14 @@ export type Database = {
         Returns: boolean
       }
       can_view_agent_run: { Args: { p_run_id: string }; Returns: boolean }
+      clean_stale_deactivated_agent_runs: {
+        Args: {
+          _auth_user_id: string
+          _stale_minutes?: number
+          _target_run_id?: string
+        }
+        Returns: Json
+      }
       complete_agent_run: {
         Args: {
           _auth_user_id: string

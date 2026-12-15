@@ -57,6 +57,13 @@
       "when": 1796974191700,
       "tag": "0007_fix_start_agent_run_unnest",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797312834328,
+      "tag": "0008_add_clean_stale_deactivated_agent_runs",
+      "breakpoints": true
     }
   ]
 }
