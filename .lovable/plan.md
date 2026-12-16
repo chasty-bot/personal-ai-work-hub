@@ -867,3 +867,258 @@ V3.5 PASS：只代表決策與 Build 後盤點的修正方案已寫入計畫。�
 6. F-6 測試補足與回報。
 
 F-3、F-4、F-5 彼此獨立。完成後的狀態仍稱「第一階段程式 Build 完成（待唯讀 UI 檢視及獨立 Backend 驗證）」，不得稱內部試用通過、資料庫驗證通過或正式上線。
+
+## 15. 正式上線前資料庫安全補強 V1.0
+
+本節是 V3.5 的資料庫安全補充計畫，不取代、不刪除也不重新定義既有 V3.5、F-1 至 F-6、VF-1 至 VF-18、B-1 至 B-5、P0-1 至 P0-13、G-1 至 G-3、P4、U-5 至 U-10、Q-1 至 Q-11 或其他已確認決策。若舊節仍保留「待確認」或 Build 前的狀態文字，均作為歷史紀錄；本節只補充最新已確認的資料庫安全規格，不倒填或假稱任何實作、測試或上線已完成。
+
+為避免編號混淆，本節的驗收以 **DB-VF-01 至 DB-VF-18** 表示使用者規格中的 VF-01 至 VF-18；本節阻斷以 **DB-B-01 至 DB-B-05** 表示規格中的 B-01 至 B-05。它們與 14.4、14.5 的平台修正驗收編號不同，不得互相替代。
+
+本節不是 Build、環境建立、Migration、SQL、Auth、測試資料寫入、驗收測試、Draft Accept、部署或發布授權。所有工作均須依 15.9 分階段另行授權。
+
+### 15.1 目的與固定協作原則
+
+**目的**：第一階段先讓行政管理平台穩定可用。AI 使用者功能繼續全面停用，`AI_FEATURES_ENABLED = false`，AI 分析入口保持停用；既有 AI 後端程式、資料表、Migration、RPC 全部保留，不刪除、不重構、不啟用、不呼叫。資料庫安全補強必須先確認真正隔離的測試環境；WP-0 未完成前，不得執行 Migration 或任何 DB 測試。
+
+固定協作順序：
+
+1. GPT 先完整整理技術問題。
+2. GPT 先完整規劃修正工作包。
+3. 明確列出執行範圍與禁止事項。
+4. Lovable 才依另行授權分階段執行。
+5. 每階段只做必要驗收，不擴張規格。
+
+不得重複調查已經取得證據的事項；不得自行增加非阻斷功能。靜態程式判讀、Migration 檔存在、Vitest、Mock、TypeScript、Lint 或 Build 通過，均不等於真實資料庫、RLS、RPC、交易或併發驗證。
+
+### 15.2 既定業務決策（全部沿用，不重新定義）
+
+| 決策 | 本補強計畫必須遵守的內容 |
+| --- | --- |
+| P0-1、P0-6 | 五個組織為平行獨立組織；統計只合併使用者有權查看的組織，切換組織時統計範圍一致。 |
+| P0-2 至 P0-5 | 今日、逾期、暫停、完成率等定義維持原決策；日期統一使用 Asia/Taipei。 |
+| P0-7、P0-8、P4 | `audit_view` 與 AI 的 `log_view` 分離；全域事件僅管理者可見；一般使用者移出組織後立即失去該組織 Audit 讀取權。 |
+| P0-9 | Audit Log 與原始行政資料異動在同一 DB transaction；Audit 寫入失敗，原始操作整筆回滾。 |
+| P0-10、U-5、U-6 | Audit 事件保存五年，以 UTC `occurred_at` 計算；每日由受控程序清理；清理摘要永久保存；清理失敗須記錄並通知管理者。告警管道與具體排程實作在執行授權時確認，不自行新增通知功能。 |
+| P0-11 | AI 使用者功能全面停用，與 `ANALYSIS_ENTRY_ENABLED`、`ANALYSIS_IDENTITY_CHECK_DECIDED` 獨立。 |
+| P0-12、U-10 | 撤銷 `authenticated` 對 `decide_suggestion(uuid,boolean)` 的 EXECUTE；`PUBLIC`、`anon`、`authenticated` 均不得執行，保留必要 `service_role` 權限。撤銷一般管理者直接刪除組織權限及一般登入者直接讀取 AI 資料表權限，但不得破壞必要 server-side helper。 |
+| P0-13、G-2、G-3 | inactive 組織禁止新增任務、禁止其他組織任務移入、禁止新增成員關聯；歷史任務仍可查看、修改、補登、調整狀態、完成、結案及移出至 active 組織；既有人員關聯與權限保留，不自動刪除。 |
+| G-1 | 人員由 A 調任 B，須在同一交易產生 A「人員移出」與 B「人員加入」兩筆組織事件；任一寫入失敗整筆回滾；一般人員不得跨組織讀取。 |
+| U-7 | 刪除人員造成任務負責人清空時，逐筆保存原負責人 ID 與姓名快照。 |
+| U-8 | `link_user_account` 成功連結帳號時留下系統事件，不得偽造人類操作者。 |
+| U-9 | 被 DB 拒絕的操作不列入正式 Audit Log；本計畫不另增被拒嘗試紀錄功能。 |
+| Q-9 | 移除既有成員依使用者已確認的 Q-9 權限執行，本節不改變或擴大操作者範圍。 |
+| Q-10 | 組織刪除連帶移除人員關聯的事件標示，依使用者已確認的 Q-10 執行；現階段只撤銷直接 DELETE，不新增刪除入口。 |
+| Q-11 | 品牌「Personal AI Agent」維持不變。 |
+
+**舊計畫文字核對事項**：V3.5 的 3.4、3.6 仍保留 U-5 至 U-10、Q-9 至 Q-11 的舊「待確認」文字；本節依本次明確規格記為既定決策，不改寫原選項紀錄。Q-9、Q-10 的實際選項沒有在本次規格中重述，執行相關 SQL 前必須在該工作包授權中引用使用者的原確認文字；不得把舊表中的「建議」當成答案，也不得自行選擇會擴大權限或風險的方案。
+
+### 15.3 原始碼核對證據與必要設計
+
+以下為使用者提供、對應基準 `9702cb95803d0ef082706138565ec8700b47b7d6` 的核對規格。本節只將其納入計畫，不把靜態證據宣稱為資料庫已套用或已驗證。
+
+| 編號 | 核對證據 | 必須反映的設計 |
+| --- | --- | --- |
+| DB-E-01 | `src/lib/data-access.ts` 的任務、組織、職位部分寫入為直接 table INSERT／UPDATE／DELETE；人員新增、修改與刪除使用 `save_member`、`delete_member` RPC。 | Audit 不能只寫在 RPC。直接寫入路徑以 DB Trigger 同交易記錄；複合人員操作由 RPC 明確寫 Audit；每個事件與原始異動同一 DB transaction。 |
+| DB-E-02 | `users → tasks.assignee_id` 為 `ON DELETE SET NULL`；`tasks_before_write` 只處理 `created_by`、`created_at`、`updated_at`，沒有證據顯示會覆寫 `assignee_id`。 | 不把舊有的 trigger 衝突疑慮寫成已證實問題。`delete_member` 須在同交易先取得人員快照、逐筆清空任務負責人並保存必要快照，再刪除人員；任一步驟失敗整筆回滾。 |
+| DB-E-03 | `companies → tasks` 為 `RESTRICT`；目前 `data-access.ts` 沒有組織刪除入口，既有註解表明組織不會從 App 刪除。 | 本階段只撤銷 `authenticated` 直接 DELETE，保留停用功能；不新增一般可呼叫的刪除後門。未來若需刪除，另立受控流程；Q-10 保留給該受控流程。 |
+| DB-E-04 | `link_user_account` 僅 `service_role` 執行，依預授權 email 將 `auth_user_id` 連到 `users`。 | 成功連結才記錄 Audit；actor 標示 `system`，記錄被連結人員的必要快照，不把被連結者當操作者，不保存 email 或登入識別。 |
+| DB-E-05 | `positions` 的 RLS 讓 `authenticated` 讀取整列，含 `permissions`；前端查詢過濾不等於 DB 保護。 | 使用專用安全 RPC：管理者可讀全部 permissions；一般使用者只取得自己的 permissions，其他職位只看名稱；撤銷一般 `authenticated` 直接 SELECT。獨立 Backend 必須驗證 PostgREST／REST 無法繞過。 |
+| DB-E-06 | 新增 `audit_view` 需要同時調整權限限制與型別。 | 將 `audit_view` 加入 permissions CHECK constraint 及 TypeScript `PermissionKey`；與 `log_view` 完全分離，不變更既有 AI 權限值。 |
+| DB-E-07 | `agent_logs` 是 AI 紀錄。 | 不得以 `agent_logs` 取代行政 Audit Log。AI 資料表撤權前完整盤點 grants、RLS、SECURITY DEFINER 依賴，禁止全面撤銷而破壞必要後端程序。 |
+| DB-E-08 | Audit 必須在原始組織刪除後仍可查。 | `audit_logs` 的 `company_id`、`company_name` 保存快照，不因 company 刪除而 cascade；不設會造成 Audit 連帶修改或刪除的外鍵。 |
+| DB-E-09 | 行政資料含不應進入 Audit 的內容。 | `before_data`／`after_data` 只保存必要欄位，不整列複製 `users`／`tasks`；排除密碼、token、憑證、email 與非必要聯絡資訊。 |
+| DB-E-10 | Audit 自身也受 RLS 與組織成員資格影響。 | Audit RLS 不得遞迴查詢自身；一般使用者移出組織後立即失去該組織紀錄；即使有 `audit_view` 也不能看全域事件。 |
+| DB-E-11 | 操作者身分不能信任前端輸入。 | SECURITY DEFINER 函式優先 `SET search_path = ''` 並完整 schema qualify；操作者只由可信 `auth.uid()`／server-verified session 取得，不接受前端自報 actor ID。 |
+| DB-E-12 | inactive 防護有併發風險，且歷史任務不能被鎖死。 | 組織停用與任務 INSERT／新增 `user_companies` 關聯不得 race 成功；任務 INSERT 拒絕 inactive；UPDATE 允許原 inactive 歷史任務編輯及移出，拒絕其他任務移入 inactive。具體鎖定次序須在 WP-3 設計並實測。 |
+| DB-E-13 | 舊寫入路徑與新 Audit 機制并存可能造成漏記。 | 獨立環境中的變更順序必須先建立 Audit 基礎、讀取與 RLS，再安裝 Trigger、更新 RPC 及切換呼叫路徑。正式環境不得逐段暴露未完成的中間狀態；實際上線 transaction／部署邊界在 WP-7 另審。 |
+
+### 15.4 安全缺口登錄
+
+以下 SEC-01 至 SEC-10 全部保持未解除；除環境與官方確認外，也不得因程式或 Mock 測試通過而標為完成。
+
+| 編號 | 缺口 | 對應工作包 | 目前判定 |
+| --- | --- | --- | --- |
+| SEC-01 | 行政 Audit Log 未建立 | WP-2 | 未實作、未驗證 |
+| SEC-02 | inactive 組織限制僅前端，DB 防護不足 | WP-3、WP-6 | 未實作、未驗證 |
+| SEC-03 | `positions.permissions` 最小揭露僅前端，DB 防護不足 | WP-4、WP-6 | 未實作、未驗證；正式上線前 P1 阻斷 |
+| SEC-04 | `decide_suggestion` 仍授權 `authenticated` | WP-5、WP-6 | SQL 現況有靜態證據；有效權限未經真實 DB 驗證 |
+| SEC-05 | 人員調任雙組織事件與同交易回滾未實作 | WP-2、WP-6 | 未實作、未驗證 |
+| SEC-06 | Audit 五年保存、每日清理、失敗告警及永久清理摘要未實作 | WP-2、WP-6 | 未實作、未驗證 |
+| SEC-07 | JWT／Session 身分一致性未驗證 | WP-0、WP-6 | BLOCKED；A-01 維持 |
+| SEC-08 | RLS／RPC／跨組織隔離未實測 | WP-1、WP-6 | BLOCKED；A-05 維持 |
+| SEC-09 | 交易回滾及併發未實測 | WP-1、WP-6 | BLOCKED；A-05 維持 |
+| SEC-10 | 獨立測試 Backend 尚未確認 | WP-0 | BLOCKED；不得先行 Migration 或 DB 測試 |
+
+### 15.5 正式工作包 WP-0 至 WP-7
+
+每個工作包均須在執行前另提「實際允許修改檔案／SQL 物件清單、禁止事項、驗收案例與停損點」，並取得該階段授權。下列範圍是規劃邊界，不是預先核准修改所有相關檔案。
+
+#### WP-0 確認真正隔離的測試環境
+
+- **目的**：在寫入或測試之前，證明測試環境與正式／共用 Backend 完全分離。
+- **範圍**：確認獨立 DB、Auth tenant／project、JWT issuer、audience、signing key、callback URL、測試帳號及資料隔離；確認前端、server function、環境變數與實際資料庫連線都指向測試環境；確認測試 token 不會被正式 Backend 接受，反之亦然。
+- **證據要求**：官方明確答覆加上可重複的環境識別與隔離驗證。Draft 橫幅、表面不同 URL、不同預覽畫面或檔案中的識別文字，都不能單獨作為隔離證據。
+- **禁止**：建立、複製、切換或設定任何 Backend；連線或操作共用 Backend；建立帳號或寫入資料；以登入或 token 實測代替本階段尚未取得的授權。
+- **停損點**：官方答覆未取得、Auth／JWT 是否分離無法證明、任何工具可能指向共用 Backend，或 Draft Accept 風險未受控時，WP-0 不通過，後續全部停止。
+- **產出**：隔離證據報告與允許進入 WP-1 的明確結論；官方回覆目前尚待取得。
+
+#### WP-1 完整唯讀盤點與修正前基準
+
+- **前置**：WP-0 通過，且本階段唯讀查詢另行授權。
+- **目的**：在已確認的獨立環境建立可核對的修正前基準，不以 Migration 檔推測實際有效狀態。
+- **範圍**：盤點 DB tables、FK、indexes、constraints、RLS、policies、effective grants、functions／RPC、triggers、既有 Migration 狀態及 AI table dependencies；特別記錄 SECURITY DEFINER 與 server-side helper 依賴。
+- **產出**：物件與權限基準、相依圖、差異清單、WP-2 至 WP-5 的最小修改清單與可驗證的預期狀態。
+- **禁止**：INSERT／UPDATE／DELETE、Migration、RPC 寫入、Auth 設定、Seed、故障注入或任何 schema 變更。
+- **停損點**：無法確認查詢對象、有效權限無法讀取、實際結構與預期差異未解釋，或發現規格外的依賴時，停止並回報，不自行修補。
+
+#### WP-2 行政 Audit Log 與保存機制
+
+- **前置**：WP-1 基準完成；Migration 套用與測試資料寫入分別授權。
+- **目的**：建立行政 Audit 的完整同交易記錄、隔離讀取與保存清理機制。
+- **範圍**：`audit_logs`、`audit_cleanup_runs`；必要欄位與快照；Audit RLS、安全讀取 RPC；直接 table writes 的 Audit Trigger；`save_member`／`delete_member`／`link_user_account` 事件；A→B 調任雙事件；刪除人員時逐筆任務負責人快照；五年保存、每日清理、永久清理摘要、失敗記錄與管理者通知。
+- **必要設計**：Audit 與行政異動同 transaction；Audit 失敗整筆回滾；一般角色與管理者均不能手動改刪 Audit 或清理摘要；清理只由受控程序執行；被 DB 拒絕的操作不寫正式 Audit；`link_user_account` 的 actor 為 `system`；不保存 email、密碼、token、憑證或非必要聯絡資訊。
+- **驗收**：DB-VF-01 至 DB-VF-06、DB-VF-11 至 DB-VF-14；真實驗證集中在 WP-6，WP-2 本身不得提前宣稱通過。
+- **禁止**：以 `agent_logs` 取代 Audit；前端補寫 Audit；整列複製敏感資料；新增組織刪除入口；啟用或呼叫 AI 工作流程。
+- **停損點**：無法保證同交易、必須記錄敏感欄位、RLS 遞迴、跨組織可讀、需要修改規格外 AI 行為，或 Q-9／Q-10 原確認文字未取得時，停止相關部分。
+
+#### WP-3 inactive 組織 DB 防護與併發
+
+- **目的**：把 G-2、G-3、P0-13 從畫面限制補強為資料庫強制，同時保留歷史資料可管理性。
+- **範圍**：任務 INSERT 拒絕 inactive；任務 UPDATE 只在移入 inactive 時拒絕，原 inactive 歷史任務仍可編輯、補登、狀態調整、完成、結案與移出；新增 `user_companies` 關聯拒絕 inactive；既有關聯與權限保留；組織停用與新增任務／關聯的鎖定及 race 防護。
+- **驗收**：DB-VF-07 至 DB-VF-09、DB-VF-17，以及既有 V2-2 至 V2-8、V2-20；不得以畫面測試取代。
+- **禁止**：封鎖所有 inactive 歷史任務 UPDATE；自動刪除成員、權限或任務；新增刪除組織功能；只靠 RLS 猜測新舊組織差異。
+- **停損點**：鎖定順序會造成歷史任務不可寫、既有成員儲存被誤擋、 deadlock 風險未評估，或併發案例無法在獨立環境精確執行時，停止並回報。
+
+#### WP-4 職位權限最小揭露與 `audit_view`
+
+- **目的**：落實資料庫層最小揭露，而非只依賴前端查詢形狀。
+- **範圍**：專用安全 RPC 回傳可見職位資料；管理者可取得全部 permissions；一般使用者只取得自己的 permissions，其他職位只看名稱；撤銷一般 `authenticated` 對 `positions` 的直接 SELECT；保留自身權限判斷與畫面所需最小資料；將 `audit_view` 加入 CHECK constraint 與 TypeScript `PermissionKey`。
+- **驗收**：DB-VF-10 及既有 L-16；必須包含直接 PostgREST／REST、其他參數與非預期呼叫路徑的繞過檢查。
+- **禁止**：把 F-5 查詢形狀測試描述成 DB 修復；讓一般使用者取得其他職位 permission arrays；藉新 RPC 擴大寫入權；移除既有 AI 權限值。
+- **停損點**：撤 SELECT 會破壞必要權限判斷、RPC 回傳超過最小欄位、REST 仍可繞過，或需要額外開放資料表時，停止並重新提案。
+
+#### WP-5 AI 相關權限收緊（不啟用 AI）
+
+- **目的**：完成 P0-12 與已確認的 U-10 權限收緊，同時保持必要後端程序可用。
+- **範圍**：撤銷 `PUBLIC`、`anon`、`authenticated` 對 `decide_suggestion(uuid,boolean)` 的 EXECUTE，保留必要 `service_role`；盤點後撤銷一般登入者對 AI 資料表的直接讀取；逐項確認 RLS、 grants、SECURITY DEFINER 與 server-side helper 相依。
+- **驗收**：DB-VF-15、DB-VF-16 及既有 V2-1；只驗證權限與拒絕直讀，不呼叫 AI、suggestion workflow 或分析入口。
+- **禁止**：刪除或重構 AI 程式、資料表、Migration、RPC；改變 `AI_FEATURES_ENABLED`；全面撤權而不檢查 server-side 依賴；以「AI 已停用」代替資料庫權限驗證。
+- **停損點**：必要 helper 受影響、實際函式 signature 與盤點不符、有效 grants 與 Migration 推論不同，或測試會觸發 AI 工作流程時，立即停止。
+
+#### WP-6 獨立 Backend 真實驗收
+
+- **前置**：WP-0 至 WP-5 對應項目完成，且驗收測試與測試資料寫入分別獲授權。
+- **目的**：以真實 PostgreSQL、真實登入與實際資料庫角色驗證安全、交易和併發，不使用 Mock 代替。
+- **範圍**：DB-VF-01 至 DB-VF-18；RLS、RPC 權限、跨組織越權讀寫、Auth／JWT／Session 身分一致性、transaction rollback、同時異動、PostgREST／REST bypass、必要 server-side helper 回歸；保留 A-01、A-05 所需證據。
+- **測試身分**：使用合成管理者、一般使用者、跨組織成員、有／無 `audit_view` 帳號與 inactive 組織；不得使用真實病患或員工個資。各帳號、角色與測試資料建立另行授權。
+- **通過規則**：每項附實際輸出、執行層級、前後資料狀態與環境識別；DB-VF 全部明確 PASS 才可標示對應缺口修復；未執行、無法控制或證據不足一律 BLOCKED，不得推定 PASS。
+- **停損點**：發現任何請求可能到達共用 Backend、跨組織資料外洩、Audit 漏記、交易未回滾或身分不一致時，立即停止該階段，不繼續擴大測試。
+
+#### WP-7 正式上線前 Gate
+
+- **目的**：在真實驗收通過後，才規劃正式套用與發布；本工作包本身不是上線授權。
+- **範圍**：正式 Migration 備份與回復策略、資料完整性檢查、效能與鎖影響、部署順序、舊寫入路徑的漏記防護、回滾演練、既有第 12 節全部 Gate、最終發布檢查。
+- **必要條件**：WP-0 至 WP-6 完成；A-01、A-05、SEC-01 至 SEC-10、DB-B-01 至 DB-B-05 及既有相關阻斷有明確解除證據；備份與回復可執行；使用者逐項批准正式 Migration、部署與發布。
+- **禁止**：把測試環境通過視為正式環境已套用；未備份直接上線；未經批准 Accept Draft、執行正式 SQL／Migration、部署或發布。
+- **停損點**：備份不可還原、正式執行會出現未保護的中間狀態、資料完整性或效能有未解差異、任一 P0／P1 阻斷未解除時，不得進入正式上線。
+
+### 15.6 Migration 建議順序（只規劃，現在不得執行）
+
+| 順序 | 內容 | 對應工作包 | 必要注意 |
+| --- | --- | --- | --- |
+| M-01 | 現況盤點與修正前基準 | WP-1 | 只讀；不得把檔案存在視為已套用。 |
+| M-02 | 建立 `audit_logs`、`audit_cleanup_runs` | WP-2 | 保存快照與必要欄位；不設會 cascade 刪除 Audit 的外鍵。 |
+| M-03 | Audit RLS、安全讀取及清理程序 | WP-2 | 先建立最小讀取與受控清理；避免自身遞迴與直接寫入。 |
+| M-04 | 行政 Audit Trigger | WP-2 | 覆蓋直接 table writes；與原始異動同交易；失敗回滾。 |
+| M-05 | 更新 `save_member`、`delete_member` | WP-2 | 複合人員事件、調任雙事件、刪除人員與逐筆負責人快照。 |
+| M-06 | 更新 `link_user_account` | WP-2 | 成功連結才寫系統事件；actor 為 system；不記 email／登入識別。 |
+| M-07 | inactive 組織 DB 防護 | WP-3 | 涵蓋 INSERT、移入、歷史更新與移出、新關聯及 race；不得鎖死歷史任務。 |
+| M-08 | positions 安全 RPC 與最小揭露 | WP-4 | 含 `audit_view` constraint／型別配套；撤直接 SELECT 前確認必要讀取路徑。 |
+| M-09 | AI RPC／table grants | WP-5 | 僅撤權與保留必要 helper；不刪除、重構或呼叫 AI。 |
+| M-10 | 排程、告警及五年每日清理 | WP-2、WP-7 | UTC `occurred_at`；永久清理摘要；失敗記錄並通知管理者。 |
+| M-11 | 獨立 Backend 真實驗證 | WP-6 | 執行 DB-VF-01 至 DB-VF-18；不是 Migration 本身，也不是正式上線。 |
+
+實際 Migration 必須依 WP-0 的環境確認與 WP-1 基準調整。正式環境的執行批次與 transaction 邊界另在 WP-7 審查，不得把上述獨立測試順序直接當成正式部署指令。
+
+### 15.7 資料庫安全驗收矩陣 DB-VF-01 至 DB-VF-18
+
+本表全部需要在 WP-0 確認的真正獨立 Backend 驗證；除明確標為靜態配套者外，都必須有真實 DB／RLS／RPC／transaction／concurrency 證據。Vitest、Mock、靜態檢查或 Build PASS 不得取代。
+
+| 編號（原規格編號） | 驗收案例與明確通過條件 | 驗證層級 | 對應 |
+| --- | --- | --- | --- |
+| DB-VF-01（VF-01） | 有權者新增任務成功時，同交易產生正確組織、actor、對象與必要快照的 Audit；Audit 被迫失敗時任務不存在。 | DB、RLS、transaction | WP-2、SEC-01 |
+| DB-VF-02（VF-02） | 修改任務只記錄實際變更欄位；`before_data`／`after_data` 正確且不含禁止欄位；無實質變更不重複記錄。 | DB、transaction | WP-2 |
+| DB-VF-03（VF-03） | 刪除任務留下必要對象與組織快照；原始刪除與 Audit 同成功或同回滾。 | DB、RLS、transaction | WP-2 |
+| DB-VF-04（VF-04） | 人員新增與修改產生正確全域／組織事件；未變更不誤記；Audit 不含 email、登入識別或非必要聯絡資訊。 | RPC、DB、RLS、transaction | WP-2 |
+| DB-VF-05（VF-05） | 刪除人員時，每個組織留下「人員移除－帳號刪除」；每筆受影響任務保存原負責人 ID、姓名快照；任一步驟失敗，人員、任務與 Audit 全部回到原狀態。 | RPC、DB、transaction | WP-2、U-7、G-1 |
+| DB-VF-06（VF-06） | A→B 調任恰好產生 A「人員移出」與 B「人員加入」；任一 Audit 寫入失敗整筆回滾；A、B 一般使用者各只能讀本組織事件，關聯識別不能跨組織查詢。 | RPC、RLS、transaction | WP-2、G-1 |
+| DB-VF-07（VF-07） | 直接向 inactive 組織 INSERT 任務被拒，且被 DB 拒絕的操作不進正式 Audit；active 對照組成功。 | DB、RLS、REST | WP-3、G-2 |
+| DB-VF-08（VF-08） | inactive 歷史任務可查看、修改、補登、調整狀態、完成、結案及移出至 active；其他組織任務移入 inactive 被拒。 | DB、RLS、transaction | WP-3、P0-13、G-2 |
+| DB-VF-09（VF-09） | 新帳號與既有人員新增 inactive 組織關聯均被拒並回滾；既有關聯保存成功、保留權限且可移除；移除者範圍依 Q-9。 | RPC、DB、RLS、transaction | WP-3、G-3 |
+| DB-VF-10（VF-10） | 一般使用者只能取得自己的 permissions 與其他職位名稱；直接 table SELECT、PostgREST／REST、替代參數與其他路徑都無法取得其他職位 permission arrays；管理者功能保持。 | DB、RLS、RPC、REST | WP-4、SEC-03 |
+| DB-VF-11（VF-11） | 管理者可讀全域與各組織 Audit；具 `audit_view` 的一般使用者只能讀目前所屬組織，不能讀全域或其他組織；移出後立即失效；只有 `log_view` 不足以讀 Audit；RLS 無自身遞迴。 | DB、RLS、Auth | WP-2、P0-7、P0-8、P4 |
+| DB-VF-12（VF-12） | 任務、組織、職位與人員各路徑分別迫使 Audit 寫入失敗；原始操作與同交易其他寫入全部回滾，無部分成功或孤立 Audit。 | DB、RPC、Trigger、transaction | WP-2、P0-9 |
+| DB-VF-13（VF-13） | 以 UTC `occurred_at` 驗證五年界線：未到期者保留，到期者只由受控每日程序分批清理；一般角色與管理者不能呼叫清理或手動刪除。 | DB、RPC、排程實證 | WP-2、P0-10、U-5 |
+| DB-VF-14（VF-14） | 每次成功或失敗清理都有摘要；成功摘要永久保存且一般使用者、管理者均不可改刪；失敗摘要包含必要結果並實際通知管理者；摘要清理不產生遞迴 Audit。 | DB、RLS、排程、告警實證 | WP-2、U-6 |
+| DB-VF-15（VF-15） | 查有效 grants 並實際驗證 `PUBLIC`、`anon`、`authenticated` 對 `decide_suggestion(uuid,boolean)` 無 EXECUTE；必要 `service_role` 保留；程序仍存在，不執行 AI 工作流程。 | DB、effective grants、RPC 權限 | WP-5、P0-12 |
+| DB-VF-16（VF-16） | 一般登入者不能直讀 AI 資料表；逐表驗證 grants／RLS；必要 server-side helper 的權限路徑保持，不呼叫 AI 功能或分析流程。 | DB、RLS、RPC、server helper | WP-5、U-10 |
+| DB-VF-17（VF-17） | 分別並行「組織停用／新增任務」及「組織停用／新增成員關聯」，不得出現已 inactive 卻新增成功；同時驗證歷史任務 UPDATE 不被誤擋，記錄鎖等待與 deadlock 檢查。 | DB、concurrency、transaction | WP-3、SEC-09 |
+| DB-VF-18（VF-18） | 真實登入後，server-verified session、`auth.uid()`、使用者連結與 Audit actor 一致；前端自報 actor 無效；未登入、失效 session、跨帳號與 token 受眾不符均被拒；P2 session URL warning 的登入後表現有實際結論。 | Auth、JWT、Session、DB、RLS | WP-0、WP-6、A-01 |
+
+DB-VF 的證據必須區分 UI、API、DB、RLS、transaction 與 concurrency 層級。無法精確控制交易或鎖時序時，該案例不得標 PASS；需另提受支援的測試途徑並取得授權。
+
+### 15.8 本節阻斷與退出門檻
+
+| 編號（原規格編號） | 阻斷事項 | 目前狀態與解除條件 |
+| --- | --- | --- |
+| DB-B-01（B-01） | Lovable 官方是否提供真正隔離 DB | 未解除；須官方明確答覆及 WP-0 環境證據。 |
+| DB-B-02（B-02） | Draft Auth／JWT 是否獨立 | 未解除；須確認 tenant、issuer、audience、signing key、callback、帳號與 token 互通風險。 |
+| DB-B-03（B-03） | Draft Accept 可能影響正式 DB 的風險 | 未解除；未有受控流程前禁止 Accept，不得以程式碼復原代替 DB 結構復原。 |
+| DB-B-04（B-04） | 真實 RLS／transaction／concurrency 測試環境 | 未解除；須證明能執行有效權限、故障回滾及精確併發驗證，不能只靠 Mock。 |
+| DB-B-05（B-05） | 正式 Migration 備份及回復策略 | 未解除；WP-7 須完成可執行備份、回復與資料完整性驗證。 |
+
+- DB-B-01 至 DB-B-05 未解除前，禁止 Draft Accept、Migration、SQL 或任何 Backend 寫入；其中 WP-1 的唯讀查詢也必須先確認查詢對象並另獲授權，不得藉「唯讀」略過 WP-0。
+- A-01、A-05、positions permission arrays 的 DB 最小揭露 P1，以及原計畫 B-1 至 B-5 全部維持。本節與原編號各自追蹤，不以其中一組通過推定另一組通過。
+- 任一 DB-VF 涉及跨組織外洩、Audit 漏記、交易未回滾、身分不一致、inactive 限制失效或 REST 繞過時，屬正式上線前阻斷；不得降為一般畫面問題，也不得進入內部試用或正式上線。
+- 未執行、無法取得證據、官方答覆未到或環境能力不明的項目，一律保持 BLOCKED／未確認。
+
+### 15.9 分階段授權、執行順序與每階段產出
+
+以下五類授權必須分開，不得由前一類推定後一類：
+
+1. **獨立 Backend 建立**：只在環境方案與 WP-0 證據要求獲同意後執行；產出環境識別與隔離證明。
+2. **Migration 套用**：只在 WP-0、WP-1 及逐份 SQL 審查授權後，於獨立環境執行；產出實際套用紀錄、差異與失敗紀錄。
+3. **Auth 設定**：獨立授權登入 tenant、callback、provider、測試帳號等設定；產出不含 Secret 的設定與隔離證明。
+4. **測試資料寫入**：獨立授權合成帳號、角色、組織與任務資料；產出固定識別、資料範圍及清理證明，不使用真實個資。
+5. **驗收測試**：獨立授權各類 DB／RLS／RPC／transaction／concurrency／Auth 案例；產出逐項 DB-VF 證據，未執行不得稱通過。
+
+建議順序與停損：
+
+1. **WP-0**：先取得官方答覆與隔離證據；不通過即全部停止。
+2. **WP-1**：在確認過的獨立環境做唯讀基準；查詢對象或權限不明即停止。
+3. **WP-2 → WP-3 → WP-4 → WP-5**：每包先審最小檔案／SQL 清單，再分別取得 Migration、Auth 或資料寫入授權；任一包不得借下一包擴張範圍。
+4. **WP-6**：先基本身分與隔離，再 RLS／RPC，再 transaction rollback，最後 concurrency 與 REST bypass；發現跨組織或共用 Backend 風險立即停止。
+5. **WP-7**：只有全部必要證據齊備才規劃正式備份、Migration 與發布；正式執行仍需逐項書面授權。
+
+每階段回報須包含：環境識別（不得洩漏 Secret）、實際執行內容、測試輸出與層級、資料前後狀態、測試資料清理證明、未通過項目、剩餘風險，以及共用 Backend／Git／部署是否零變更。
+
+### 15.10 絕對禁止與技術待確認事項
+
+**在相應階段另行授權之前，且共用 Backend `yhscqlflqsshieosknbq` 永遠不得作為測試環境：**
+
+- 不得修改程式碼、Migration、SQL、schema、RLS、Auth、JWT、Backend 設定或資料。
+- 不得 Build、測試寫入、部署、發布或 Accept Draft。
+- 不得連線、登入、讀寫或操作共用 Backend；不得建立新 Backend 或新專案。
+- 不得啟用 AI，不得刪除或重構 AI 後端，不得執行 AI 或 suggestion workflow。
+- 不得改變任何已確認業務決策，不得新增本規格以外功能，不得以放寬權限換取測試通過。
+- 不得要求使用者在聊天提供密碼、連線字串、API key 或 Secret。
+
+**技術待確認，不得自行選擇高風險方案：**
+
+1. WP-0 所需官方答覆尚未取得，尤其是 Auth／JWT 租戶與 token 隔離、Draft 實際資料庫對象、Accept 防護及可行的交易／併發驗證方式。
+2. Q-9、Q-10 的原確認文字須在相關工作包授權中附上；不得拿舊計畫的建議選項代替。
+3. 每日清理的具體排程與管理者告警管道尚未指定；只能選用受控機制，另行授權，不新增規格外通知服務。
+4. 正式 Migration 的批次、transaction、備份與回復方式須待 WP-1、WP-6 證據後設計；目前沒有正式上線或部署許可。
+5. 若現有程式或 Migration 不足以支持任一 DB-VF，該項標為「需先修正／另行授權」，不得虛構能力、降低驗收或以 Mock 取代。
+
+本節完成僅代表「正式上線前資料庫安全補強 V1.0」已納入計畫；不代表 WP-0 至 WP-7 已執行，不代表任何安全缺口已修復，也不代表內部試用、真實資料庫驗證或正式上線已通過。
