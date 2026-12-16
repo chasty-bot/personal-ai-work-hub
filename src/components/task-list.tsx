@@ -1,9 +1,10 @@
 import { PriorityBadge, StatusBadge } from "@/components/badges";
+import { DemoBadge } from "@/components/demo-badge";
 import { useAppData } from "@/lib/store";
 import { daysOverdue, formatDate, isOverdue } from "@/lib/task-rules";
-import type { Task } from "@/lib/types";
+import type { TaskSummary } from "@/lib/types";
 
-export function TaskList({ tasks, empty }: { tasks: Task[]; empty: string }) {
+export function TaskList({ tasks, empty }: { tasks: readonly TaskSummary[]; empty: string }) {
   const { companies, members, today } = useAppData();
   if (tasks.length === 0) {
     return <p className="py-6 text-center text-sm text-muted-foreground">{empty}</p>;
@@ -18,7 +19,10 @@ export function TaskList({ tasks, empty }: { tasks: Task[]; empty: string }) {
             className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 py-3 first:pt-0 last:pb-0"
           >
             <div className="min-w-0">
-              <p className="truncate text-sm font-medium text-foreground">{task.title}</p>
+              <p className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-foreground">
+                <span className="truncate">{task.title}</span>
+                <DemoBadge id={task.id} />
+              </p>
               <p className="mt-0.5 truncate text-xs text-muted-foreground">
                 {companies.find((c) => c.id === task.companyId)?.name ?? "未指定公司"}・
                 {members.find((m) => m.id === task.assigneeId)?.name ?? "未指派"}・

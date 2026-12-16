@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
+import { DemoBadge } from "@/components/demo-badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -21,7 +22,12 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useAppData } from "@/lib/store";
-import { validateTaskInput } from "@/lib/task-rules";
+import {
+  companiesForNewTask,
+  companiesForTask,
+  validateTaskCompany,
+  validateTaskInput,
+} from "@/lib/task-rules";
 import {
   CATEGORIES,
   PRIORITIES,
@@ -36,6 +42,12 @@ import {
 
 export function TaskFormDialog({ task, onClose }: { task: Task | null; onClose: () => void }) {
   const { companies, members, currentUserId, today, saving, addTask, updateTask } = useAppData();
+  // A deactivated organisation takes no new task and no task moved in from elsewhere, but a
+  // task already filed under it can still be edited, re-dated and closed, or moved out.
+  const originalCompanyId = task ? task.companyId : null;
+  const companyOptions = task
+    ? companiesForTask(companies, originalCompanyId)
+    : companiesForNewTask(companies);
   const [form, setForm] = useState<TaskInput>(() => {
     if (task) {
       const { id: _id, ...rest } = task;
@@ -44,7 +56,7 @@ export function TaskFormDialog({ task, onClose }: { task: Task | null; onClose: 
     return {
       title: "",
       category: "行政庶務",
-      companyId: companies[0]?.id ?? "",
+      companyId: companiesForNewTask(companies)[0]?.id ?? "",
       assigneeId: currentUserId,
       startDate: today,
       dueDate: today,
@@ -62,7 +74,9 @@ export function TaskFormDialog({ task, onClose }: { task: Task | null; onClose: 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const input = { ...form, title: form.title.trim() };
-    const message = validateTaskInput(input);
+    const message =
+      validateTaskInput(input) ??
+      validateTaskCompany(input.companyId, originalCompanyId, companies);
     if (message) {
       setError(message);
       return;
@@ -78,7 +92,10 @@ export function TaskFormDialog({ task, onClose }: { task: Task | null; onClose: 
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>{task ? "編輯任務" : "新增任務"}</DialogTitle>
+          <DialogTitle className="flex items-center gap-2">
+            {task ? "編輯任務" : "新增任務"}
+            {task ? <DemoBadge id={task.id} /> : null}
+          </DialogTitle>
           <DialogDescription>填寫任務內容後儲存。</DialogDescription>
         </DialogHeader>
         <form onSubmit={(e) => void submit(e)} className="grid gap-4">
@@ -115,9 +132,10 @@ export function TaskFormDialog({ task, onClose }: { task: Task | null; onClose: 
                   <SelectValue placeholder="請選擇" />
                 </SelectTrigger>
                 <SelectContent>
-                  {companies.map((c) => (
+                  {companyOptions.map((c) => (
                     <SelectItem key={c.id} value={c.id}>
                       {c.name}
+                      {c.active ? "" : "（已停用）"}
                     </SelectItem>
                   ))}
                 </SelectContent>

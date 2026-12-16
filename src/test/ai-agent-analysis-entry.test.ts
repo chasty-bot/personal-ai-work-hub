@@ -471,6 +471,8 @@ describe("boundaries", () => {
   it("C13 the functions file holds only the declaration and client-safe imports", () => {
     expect(importsOf(functionsSource)).toEqual([
       "./ai-agent-analysis-entry",
+      // Phase one: the switch that turns every AI feature off. That file imports no AI module.
+      "./ai-features",
       "@/integrations/supabase/auth-middleware",
       "@tanstack/react-start",
     ]);

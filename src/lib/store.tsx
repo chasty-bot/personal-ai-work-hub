@@ -1,8 +1,16 @@
 // The single data layer. Pages read and write only through useAppData(); the database calls
 // themselves live in data-access.ts and access is enforced by row-level security.
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
 
 import { lovable } from "@/integrations/lovable-client";
@@ -11,6 +19,7 @@ import {
   testAiConnection as testAiConnectionFn,
 } from "./ai-agent.functions";
 import type { AiConnectionResult } from "./ai-connection";
+import { AI_DISABLED_MESSAGE, AI_FEATURES_ENABLED, canEditPermission } from "./ai-features";
 import type { SnapshotPreviewResult } from "./ai-snapshot";
 import {
   decideSuggestionRpc,
@@ -18,21 +27,34 @@ import {
   deletePositionRow,
   deleteTaskRow,
   describeError,
+  insertCompany,
   insertPosition,
   insertTask,
   loadAppState,
+  loadTaskPage,
+  loadTaskSummaries,
   saveMember,
   setPositionPermissions,
+  updateCompanyRow,
   updateTaskRow,
   type AppState,
+  type TaskPage,
+  type TaskPageFilter,
 } from "./data-access";
 import { notifyN8n } from "./integrations/n8n";
 import { can as canDo } from "./permissions";
-import { toDateKey } from "./task-rules";
-import type { Member, MemberInput, PermissionKey, TaskInput } from "./types";
+import { watchTaipeiToday } from "./taipei-date";
+import type {
+  CompanyKind,
+  Member,
+  MemberInput,
+  PermissionKey,
+  TaskInput,
+  TaskSummary,
+} from "./types";
 
 export interface AppData extends AppState {
-  /** yyyy-MM-dd in the viewer's timezone */
+  /** yyyy-MM-dd in Taiwan (Asia/Taipei), whatever the device's own time zone; kept current while the page is open. */
   today: string;
   currentUser: Member | undefined;
   /** Shapes the screen only; the database enforces the same rule on every read and write. */
@@ -43,6 +65,10 @@ export interface AppData extends AppState {
   addTask: (input: TaskInput) => Promise<boolean>;
   updateTask: (id: string, input: TaskInput) => Promise<boolean>;
   deleteTask: (id: string) => Promise<boolean>;
+  /** Admins only (enforced by the database). There is deliberately no way to delete an organisation. */
+  addCompany: (input: { name: string; kind: CompanyKind }) => Promise<boolean>;
+  renameCompany: (id: string, name: string) => Promise<boolean>;
+  setCompanyActive: (id: string, active: boolean) => Promise<boolean>;
   addMember: (input: MemberInput) => Promise<boolean>;
   updateMember: (id: string, input: MemberInput) => Promise<boolean>;
   deleteMember: (id: string) => Promise<boolean>;
@@ -71,7 +97,10 @@ interface StatusValue {
 }
 
 const AppDataContext = createContext<AppData | null>(null);
-const AppDataStatusContext = createContext<StatusValue>({ status: "loading", retry: () => undefined });
+const AppDataStatusContext = createContext<StatusValue>({
+  status: "loading",
+  retry: () => undefined,
+});
 
 const QUERY_KEY = "app-data";
 
@@ -79,15 +108,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const { data: session } = lovable.auth.useSession();
   const userId = session?.user.id;
   const queryClient = useQueryClient();
-  // Set after mount: "today" depends on the viewer's timezone, which the server cannot know.
+  // Set after mount, then kept current: see watchTaipeiToday.
   const [today, setToday] = useState("");
   const [pending, setPending] = useState(0);
   const callAiTest = useServerFn(testAiConnectionFn);
   const callSnapshotPreview = useServerFn(previewAnalysisSnapshotFn);
 
-  useEffect(() => {
-    setToday(toDateKey(new Date()));
-  }, []);
+  useEffect(() => watchTaipeiToday(setToday), []);
 
   const query = useQuery({
     queryKey: [QUERY_KEY, userId],
@@ -146,23 +173,37 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
           void notifyN8n({ event: "task.deleted", occurredAt: now(), data: { id } });
         }),
 
+      addCompany: (input) => ok(() => insertCompany(input)),
+      renameCompany: (id, name) => ok(() => updateCompanyRow(id, { name })),
+      setCompanyActive: (id, active) => ok(() => updateCompanyRow(id, { active })),
+
       addMember: (input) => ok(() => saveMember(null, input)),
       updateMember: (id, input) => ok(() => saveMember(id, input)),
       deleteMember: (id) => ok(() => deleteMemberRow(id)),
 
       addPosition: (name) => ok(() => insertPosition(name)),
       deletePosition: (id) => ok(() => deletePositionRow(id)),
-      togglePermission: (positionId, key) =>
-        ok(async () => {
+      togglePermission: (positionId, key) => {
+        // AI permissions stay as they are while AI features are off: no granting, no removing.
+        if (!canEditPermission(key)) {
+          toast.error(AI_DISABLED_MESSAGE);
+          return Promise.resolve(false);
+        }
+        return ok(async () => {
           const position = state.positions.find((p) => p.id === positionId);
           if (!position) return;
           const permissions = position.permissions.includes(key)
             ? position.permissions.filter((k) => k !== key)
             : [...position.permissions, key];
           await setPositionPermissions(positionId, permissions);
-        }),
+        });
+      },
 
       decideSuggestion: async (id, approve) => {
+        if (!AI_FEATURES_ENABLED) {
+          toast.error(AI_DISABLED_MESSAGE);
+          return null;
+        }
         const outcome = await run(async () => {
           const result = await decideSuggestionRpc(id, approve);
           void notifyN8n({
@@ -176,6 +217,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       },
 
       testAiConnection: async () => {
+        if (!AI_FEATURES_ENABLED) {
+          toast.error(AI_DISABLED_MESSAGE);
+          return null;
+        }
         setPending((n) => n + 1);
         try {
           const result = await callAiTest();
@@ -191,6 +236,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       },
 
       previewAiSnapshot: async () => {
+        if (!AI_FEATURES_ENABLED) {
+          toast.error(AI_DISABLED_MESSAGE);
+          return null;
+        }
         setPending((n) => n + 1);
         try {
           const result = await callSnapshotPreview();
@@ -237,4 +286,70 @@ export function useAppData(): AppData {
   const data = useContext(AppDataContext);
   if (!data) throw new Error("useAppData must be used inside the app shell after data has loaded");
   return data;
+}
+
+export type TaskStatsState =
+  | { status: "loading" }
+  /** The totals could not be read completely, so none are shown. */
+  | { status: "error"; refresh: () => void }
+  | {
+      status: "ready";
+      tasks: TaskSummary[];
+      /** When these rows were read, in milliseconds. */
+      readAt: number;
+      refreshing: boolean;
+      refresh: () => void;
+    };
+
+/**
+ * Every task of one organisation, or of all the person may see (null), for the overview totals.
+ * Read again on entering the page, on switching organisation, after any saved change, when the
+ * page returns to the foreground and on request; never on a timer.
+ */
+export function useTaskStats(companyId: string | null): TaskStatsState {
+  const { data: session } = lovable.auth.useSession();
+  const userId = session?.user.id;
+  const query = useQuery({
+    queryKey: [QUERY_KEY, "task-stats", userId, companyId],
+    queryFn: () => loadTaskSummaries(companyId),
+    enabled: userId !== undefined,
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    refetchInterval: false,
+    retry: 1,
+  });
+  const refresh = () => void query.refetch();
+  // A failed re-read hides the earlier numbers too: old and new are never mixed.
+  if (query.isError) return { status: "error", refresh };
+  if (query.data === undefined) return { status: "loading" };
+  return {
+    status: "ready",
+    tasks: query.data,
+    readAt: query.dataUpdatedAt,
+    refreshing: query.isFetching,
+    refresh,
+  };
+}
+
+export type TaskPageState =
+  | { status: "loading" }
+  | { status: "error"; refresh: () => void }
+  | { status: "ready"; page: TaskPage; refreshing: boolean };
+
+/** One page of the task list, filtered and counted in the database. */
+export function useTaskPage(filter: TaskPageFilter): TaskPageState {
+  const { data: session } = lovable.auth.useSession();
+  const userId = session?.user.id;
+  const query = useQuery({
+    queryKey: [QUERY_KEY, "task-page", userId, filter],
+    queryFn: () => loadTaskPage(filter),
+    enabled: userId !== undefined && filter.today !== "",
+    staleTime: 0,
+    placeholderData: keepPreviousData,
+    retry: 1,
+  });
+  if (query.isError) return { status: "error", refresh: () => void query.refetch() };
+  if (query.data === undefined) return { status: "loading" };
+  return { status: "ready", page: query.data, refreshing: query.isFetching };
 }

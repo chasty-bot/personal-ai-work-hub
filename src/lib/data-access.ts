@@ -1,25 +1,35 @@
 // All database reads and writes for the app. Row-level security in the database decides what
 // each signed-in person may see or change; nothing here is trusted for access control.
 import { supabase } from "@/integrations/supabase/client";
+import { scanAllRows } from "./task-stats";
 import type {
   AiSuggestion,
   Company,
+  CompanyKind,
   LogEntry,
   Member,
   MemberInput,
   PermissionKey,
   Position,
+  Priority,
   Task,
-  TaskChange,
   TaskInput,
+  TaskStatus,
+  TaskSummary,
 } from "./types";
 
 export interface AppState {
   companies: Company[];
   positions: Position[];
   members: Member[];
+  /**
+   * Kept only so the switched-off AI pages still compile; always empty. Task lists are read a
+   * page at a time (loadTaskPage) and the overview totals from every row (loadTaskSummaries).
+   */
   tasks: Task[];
+  /** Always empty while AI features are off: the ordinary pages do not read AI data. */
   suggestions: AiSuggestion[];
+  /** Always empty while AI features are off. */
   logs: LogEntry[];
   /** The signed-in person's row in the users table. */
   currentUserId: string;
@@ -48,63 +58,60 @@ export function describeError(error: unknown): string {
   return "發生錯誤，請稍後再試";
 }
 
-function parseChange(value: unknown): TaskChange | null {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
-  const v = value as Record<string, unknown>;
-  const change: TaskChange = {};
-  if (typeof v["priority"] === "string") change.priority = v["priority"] as NonNullable<TaskChange["priority"]>;
-  if (typeof v["status"] === "string") change.status = v["status"] as NonNullable<TaskChange["status"]>;
-  if (typeof v["dueDate"] === "string") change.dueDate = v["dueDate"];
-  return Object.keys(change).length > 0 ? change : null;
-}
-
 /** Returns null when the signed-in account has not been given access to the system. */
 export async function loadAppState(): Promise<AppState | null> {
   const me = await supabase.rpc("current_user_id");
   if (me.error) throw me.error;
   if (!me.data) return null;
+  const myId = me.data;
 
-  const [companies, positions, users, roles, links, tasks, suggestions, logs] = await Promise.all([
-    supabase.from("companies").select("id, name, kind").order("id"),
-    supabase.from("positions").select("id, name, permissions").order("created_at").order("id"),
-    supabase.from("users").select("id, name, email, position_id, active").order("created_at").order("id"),
+  const [companies, positions, users, roles, links] = await Promise.all([
+    supabase.from("companies").select("id, name, kind, active").order("id"),
+    // Names only: what each position grants is read below, and only as far as this person needs.
+    supabase.from("positions").select("id, name").order("created_at").order("id"),
+    supabase
+      .from("users")
+      .select("id, name, email, position_id, active")
+      .order("created_at")
+      .order("id"),
     supabase.from("user_roles").select("user_id, role"),
     supabase.from("user_companies").select("user_id, company_id"),
-    supabase
-      .from("tasks")
-      .select("id, title, category, company_id, assignee_id, start_date, due_date, status, priority, notes, updated_at")
-      .order("created_at", { ascending: false })
-      .order("id")
-      .limit(1000),
-    supabase
-      .from("ai_suggestions")
-      .select("id, type, title, reason, task_id, change, status, created_at, decided_by_name, decided_at")
-      .order("created_at", { ascending: false })
-      .order("id")
-      .limit(500),
-    supabase
-      .from("agent_logs")
-      .select("id, created_at, suggestion_id, title, action, actor_name, result")
-      .order("created_at", { ascending: false })
-      .limit(500),
   ]);
-  for (const r of [companies, positions, users, roles, links, tasks, suggestions, logs]) {
+  for (const r of [companies, positions, users, roles, links]) {
     if (r.error) throw r.error;
   }
 
-  const admins = new Set((roles.data ?? []).filter((r) => r.role === "admin").map((r) => r.user_id));
+  const admins = new Set(
+    (roles.data ?? []).filter((r) => r.role === "admin").map((r) => r.user_id),
+  );
   const companiesOf = new Map<string, string[]>();
   for (const l of links.data ?? []) {
     companiesOf.set(l.user_id, [...(companiesOf.get(l.user_id) ?? []), l.company_id]);
   }
 
+  // An admin manages every position's permissions. Anyone else's screen needs only the
+  // permissions of their own position, so the others are not fetched for them.
+  const myPositionId = (users.data ?? []).find((u) => u.id === myId)?.position_id ?? null;
+  const grantsOf = new Map<string, PermissionKey[]>();
+  if (admins.has(myId) || myPositionId !== null) {
+    const query = supabase.from("positions").select("id, permissions");
+    const grants = await (admins.has(myId) ? query : query.eq("id", myPositionId ?? ""));
+    if (grants.error) throw grants.error;
+    for (const g of grants.data ?? []) grantsOf.set(g.id, g.permissions as PermissionKey[]);
+  }
+
   return {
-    currentUserId: me.data,
-    companies: (companies.data ?? []).map((c) => ({ id: c.id, name: c.name, kind: c.kind as Company["kind"] })),
+    currentUserId: myId,
+    companies: (companies.data ?? []).map((c) => ({
+      id: c.id,
+      name: c.name,
+      kind: c.kind as CompanyKind,
+      active: c.active,
+    })),
     positions: (positions.data ?? []).map((p) => ({
       id: p.id,
       name: p.name,
-      permissions: p.permissions as PermissionKey[],
+      permissions: grantsOf.get(p.id) ?? [],
     })),
     members: (users.data ?? []).map((u) => ({
       id: u.id,
@@ -115,7 +122,113 @@ export async function loadAppState(): Promise<AppState | null> {
       active: u.active,
       companyIds: companiesOf.get(u.id) ?? [],
     })),
-    tasks: (tasks.data ?? []).map((t) => ({
+    tasks: [],
+    suggestions: [],
+    logs: [],
+  };
+}
+
+const TASK_COLUMNS =
+  "id, title, category, company_id, assignee_id, start_date, due_date, status, priority, notes, updated_at";
+const SUMMARY_COLUMNS =
+  "id, title, company_id, assignee_id, start_date, due_date, status, priority, updated_at";
+
+/**
+ * Every task the person may see (optionally of one organisation), without notes or category,
+ * for the overview totals. Complete or it throws: see scanAllRows.
+ */
+export async function loadTaskSummaries(companyId: string | null): Promise<TaskSummary[]> {
+  return scanAllRows<TaskSummary>(
+    async (afterId, limit) => {
+      let query = supabase.from("tasks").select(SUMMARY_COLUMNS).order("id").limit(limit);
+      if (companyId !== null) query = query.eq("company_id", companyId);
+      if (afterId !== null) query = query.gt("id", afterId);
+      const { data, error } = await query;
+      if (error) throw error;
+      return (data ?? []).map((t) => ({
+        id: t.id,
+        title: t.title,
+        companyId: t.company_id,
+        assigneeId: t.assignee_id ?? "",
+        startDate: t.start_date,
+        dueDate: t.due_date,
+        status: t.status as TaskStatus,
+        priority: t.priority as Priority,
+        updatedAt: t.updated_at,
+      }));
+    },
+    async () => {
+      let query = supabase.from("tasks").select("id", { count: "exact", head: true });
+      if (companyId !== null) query = query.eq("company_id", companyId);
+      const { count, error } = await query;
+      if (error) throw error;
+      if (count === null) throw new AppDataError("無法確認任務總數");
+      return count;
+    },
+  );
+}
+
+export const TASK_PAGE_SIZE_DEFAULT = 50;
+export const TASK_PAGE_SIZE_MAX = 100;
+
+export interface TaskPageFilter {
+  q: string;
+  status: TaskStatus | null;
+  companyId: string | null;
+  priority: Priority | null;
+  scope: "today" | "overdue" | null;
+  /** yyyy-MM-dd in Taiwan; decides what "today" and "overdue" mean. */
+  today: string;
+  /** 1-based */
+  page: number;
+  pageSize: number;
+}
+
+export interface TaskPage {
+  rows: Task[];
+  /** Every task matching the filter, not just this page. */
+  total: number;
+}
+
+/** Whole numbers only, at least 1 and at most TASK_PAGE_SIZE_MAX; anything else is the default. */
+export function clampPageSize(size: number): number {
+  if (!Number.isInteger(size) || size < 1) return TASK_PAGE_SIZE_DEFAULT;
+  return Math.min(size, TASK_PAGE_SIZE_MAX);
+}
+
+/** One search term as a quoted pattern for a database "or" filter. */
+function likePattern(term: string): string {
+  return `"%${term.replace(/[\\"]/g, "\\$&")}%"`;
+}
+
+/** One page of the task list. Filtering, ordering and counting all happen in the database. */
+export async function loadTaskPage(filter: TaskPageFilter): Promise<TaskPage> {
+  const pageSize = clampPageSize(filter.pageSize);
+  const page = Number.isInteger(filter.page) && filter.page > 0 ? filter.page : 1;
+  let query = supabase.from("tasks").select(TASK_COLUMNS, { count: "exact" });
+  const term = filter.q.trim();
+  if (term !== "") {
+    const pattern = likePattern(term);
+    query = query.or(`title.ilike.${pattern},notes.ilike.${pattern},category.ilike.${pattern}`);
+  }
+  if (filter.status !== null) query = query.eq("status", filter.status);
+  if (filter.companyId !== null) query = query.eq("company_id", filter.companyId);
+  if (filter.priority !== null) query = query.eq("priority", filter.priority);
+  if (filter.scope === "today") {
+    query = query.eq("due_date", filter.today).not("status", "in", "(done,paused)");
+  } else if (filter.scope === "overdue") {
+    query = query.lt("due_date", filter.today).not("status", "in", "(done,paused)");
+  }
+  const from = (page - 1) * pageSize;
+  const { data, count, error } = await query
+    .order("due_date")
+    .order("id")
+    .range(from, from + pageSize - 1);
+  if (error) throw error;
+  if (count === null) throw new AppDataError("無法確認任務總數");
+  return {
+    total: count,
+    rows: (data ?? []).map((t) => ({
       id: t.id,
       title: t.title,
       category: t.category,
@@ -123,31 +236,10 @@ export async function loadAppState(): Promise<AppState | null> {
       assigneeId: t.assignee_id ?? "",
       startDate: t.start_date,
       dueDate: t.due_date,
-      status: t.status as Task["status"],
-      priority: t.priority as Task["priority"],
+      status: t.status as TaskStatus,
+      priority: t.priority as Priority,
       notes: t.notes,
       updatedAt: t.updated_at,
-    })),
-    suggestions: (suggestions.data ?? []).map((s) => ({
-      id: s.id,
-      type: s.type as AiSuggestion["type"],
-      title: s.title,
-      reason: s.reason,
-      taskId: s.task_id,
-      change: parseChange(s.change),
-      status: s.status as AiSuggestion["status"],
-      createdAt: s.created_at,
-      decidedBy: s.decided_by_name,
-      decidedAt: s.decided_at,
-    })),
-    logs: (logs.data ?? []).map((l) => ({
-      id: l.id,
-      time: l.created_at,
-      suggestionId: l.suggestion_id ?? "",
-      title: l.title,
-      action: l.action as LogEntry["action"],
-      actor: l.actor_name,
-      result: l.result,
     })),
   };
 }
@@ -178,7 +270,11 @@ export async function insertTask(input: TaskInput): Promise<string> {
 }
 
 export async function updateTaskRow(id: string, input: TaskInput): Promise<void> {
-  const { data, error } = await supabase.from("tasks").update(taskRow(input)).eq("id", id).select("id");
+  const { data, error } = await supabase
+    .from("tasks")
+    .update(taskRow(input))
+    .eq("id", id)
+    .select("id");
   if (error) throw error;
   requireRow(data, "沒有權限修改這項任務，或任務已不存在");
 }
@@ -187,6 +283,22 @@ export async function deleteTaskRow(id: string): Promise<void> {
   const { data, error } = await supabase.from("tasks").delete().eq("id", id).select("id");
   if (error) throw error;
   requireRow(data, "沒有權限刪除這項任務，或任務已不存在");
+}
+
+export async function insertCompany(input: { name: string; kind: CompanyKind }): Promise<void> {
+  const { data, error } = await supabase.from("companies").insert(input).select("id");
+  if (error) throw error;
+  requireRow(data, "沒有權限新增公司或診所");
+}
+
+/** Renames an organisation or switches it on or off. Organisations are never deleted from the app. */
+export async function updateCompanyRow(
+  id: string,
+  change: { name?: string; active?: boolean },
+): Promise<void> {
+  const { data, error } = await supabase.from("companies").update(change).eq("id", id).select("id");
+  if (error) throw error;
+  requireRow(data, "沒有權限修改這個公司或診所，或資料已不存在");
 }
 
 export async function saveMember(id: string | null, input: MemberInput): Promise<void> {
@@ -219,8 +331,15 @@ export async function deletePositionRow(id: string): Promise<void> {
   requireRow(data, "沒有權限刪除這個職位，或職位已不存在");
 }
 
-export async function setPositionPermissions(id: string, permissions: PermissionKey[]): Promise<void> {
-  const { data, error } = await supabase.from("positions").update({ permissions }).eq("id", id).select("id");
+export async function setPositionPermissions(
+  id: string,
+  permissions: PermissionKey[],
+): Promise<void> {
+  const { data, error } = await supabase
+    .from("positions")
+    .update({ permissions })
+    .eq("id", id)
+    .select("id");
   if (error) throw error;
   requireRow(data, "沒有權限修改這個職位，或職位已不存在");
 }

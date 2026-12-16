@@ -1,14 +1,13 @@
 import { Link, useRouter, useRouterState } from "@tanstack/react-router";
 import {
-  Bot,
-  ClipboardCheck,
-  History,
+  Building2,
   LayoutDashboard,
   ListTodo,
   LogOut,
   ShieldCheck,
   Sparkles,
   UserCog,
+  Users,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
@@ -22,7 +21,6 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
-  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,
@@ -35,25 +33,24 @@ import { AUTH_LOCALE } from "@/lib/auth-locale";
 import { useAppDataOptional, useAppDataStatus } from "@/lib/store";
 import { ROLE_LABELS } from "@/lib/types";
 
+// Phase one is the administration platform only: the AI pages have no entry here.
 const workItems = [
-  { title: "Dashboard", url: "/", icon: LayoutDashboard },
-  { title: "任務管理", url: "/tasks", icon: ListTodo },
-  { title: "權限管理", url: "/members", icon: ShieldCheck },
-] as const;
-
-const aiItems = [
-  { title: "AI 助理", url: "/assistant", icon: Bot },
-  { title: "AI 核准中心", url: "/approvals", icon: ClipboardCheck },
-  { title: "執行紀錄", url: "/logs", icon: History },
+  { title: "工作總覽", url: "/", icon: LayoutDashboard, adminOnly: false },
+  { title: "任務管理", url: "/tasks", icon: ListTodo, adminOnly: false },
+  { title: "公司／診所管理", url: "/companies", icon: Building2, adminOnly: false },
+  { title: "人員管理", url: "/members", icon: Users, adminOnly: false },
+  // Only admins get this entry; the page itself turns everyone else away as well.
+  { title: "權限管理", url: "/permissions", icon: ShieldCheck, adminOnly: true },
 ] as const;
 
 function AppSidebar() {
   const { setOpenMobile } = useSidebar();
   const data = useAppDataOptional();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const pendingApprovals = data?.suggestions.filter((s) => s.status === "pending").length ?? 0;
+  const isAdmin = data?.currentUser?.role === "admin" && data.currentUser.active;
+  const items = workItems.filter((item) => !item.adminOnly || isAdmin);
 
-  const renderItems = (items: typeof workItems | typeof aiItems) =>
+  const renderItems = () =>
     items.map((item) => (
       <SidebarMenuItem key={item.url}>
         <SidebarMenuButton asChild isActive={pathname === item.url} tooltip={item.title}>
@@ -62,9 +59,6 @@ function AppSidebar() {
             <span>{item.title}</span>
           </Link>
         </SidebarMenuButton>
-        {item.url === "/approvals" && pendingApprovals > 0 ? (
-          <SidebarMenuBadge>{pendingApprovals}</SidebarMenuBadge>
-        ) : null}
       </SidebarMenuItem>
     ));
 
@@ -85,13 +79,7 @@ function AppSidebar() {
         <SidebarGroup>
           <SidebarGroupLabel>工作管理</SidebarGroupLabel>
           <SidebarGroupContent>
-            <SidebarMenu>{renderItems(workItems)}</SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-        <SidebarGroup>
-          <SidebarGroupLabel>AI 協作</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>{renderItems(aiItems)}</SidebarMenu>
+            <SidebarMenu>{renderItems()}</SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
@@ -153,7 +141,7 @@ function NoAccessContent() {
       <h1 className="text-lg font-semibold">此帳號尚未開通</h1>
       <p className="mt-2 text-sm text-muted-foreground">
         您已登入{session?.user.email ? `（${session.user.email}）` : ""}
-        ，但尚未被加入系統或帳號已停用。請聯絡管理者在「權限管理」中以相同的電子郵件新增您，再重新登入。
+        ，但尚未被加入系統或帳號已停用。請聯絡管理者在「人員管理」中以相同的電子郵件新增您，再重新登入。
       </p>
       <Button className="mt-4" variant="outline" onClick={signOut}>
         登出

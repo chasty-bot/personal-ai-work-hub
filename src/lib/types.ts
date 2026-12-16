@@ -42,7 +42,11 @@ export interface Company {
   id: string;
   name: string;
   kind: "company" | "clinic";
+  /** A deactivated organisation keeps its past tasks and people but takes no new ones. */
+  active: boolean;
 }
+export type CompanyKind = Company["kind"];
+export const COMPANY_KIND_LABELS: Record<CompanyKind, string> = { company: "公司", clinic: "診所" };
 
 export interface Position {
   id: string;
@@ -78,6 +82,8 @@ export interface Task {
   updatedAt: string;
 }
 export type TaskInput = Omit<Task, "id" | "updatedAt">;
+/** What the overview totals read for every task: no notes, no category. */
+export type TaskSummary = Omit<Task, "notes" | "category">;
 export type MemberInput = Omit<Member, "id">;
 
 export interface TaskChange {

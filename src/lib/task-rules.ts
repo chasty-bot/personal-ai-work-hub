@@ -1,20 +1,30 @@
 import { format } from "date-fns";
 
-import type { AlertKind, Priority, Task, TaskChange, TaskInput } from "./types";
+import { taipeiDateKey } from "./taipei-date";
+import type {
+  AlertKind,
+  Company,
+  Priority,
+  Task,
+  TaskChange,
+  TaskInput,
+  TaskSummary,
+} from "./types";
 import { PRIORITY_LABELS, STATUS_LABELS } from "./types";
 
 /** A task is overdue once its due date has passed and it is neither done nor paused. */
-export function isOverdue(task: Task, today: string): boolean {
+export function isOverdue(task: TaskSummary, today: string): boolean {
   return task.dueDate < today && task.status !== "done" && task.status !== "paused";
 }
 
-/** Today's tasks start today or are due today. */
-export function isTodayTask(task: Task, today: string): boolean {
-  return task.startDate === today || task.dueDate === today;
+/** Today's tasks are due today and still open; the start date plays no part. */
+export function isTodayTask(task: TaskSummary, today: string): boolean {
+  return task.dueDate === today && isOpen(task);
 }
 
-export function daysOverdue(task: Task, today: string): number {
-  const ms = new Date(`${today}T00:00:00Z`).getTime() - new Date(`${task.dueDate}T00:00:00Z`).getTime();
+export function daysOverdue(task: TaskSummary, today: string): number {
+  const ms =
+    new Date(`${today}T00:00:00Z`).getTime() - new Date(`${task.dueDate}T00:00:00Z`).getTime();
   return Math.max(0, Math.round(ms / 86_400_000));
 }
 
@@ -30,13 +40,13 @@ function daysBetween(fromKey: string, toKey: string): number {
 }
 
 /** Open means neither done nor paused. */
-export function isOpen(task: Task): boolean {
+export function isOpen(task: TaskSummary): boolean {
   return task.status !== "done" && task.status !== "paused";
 }
 
-/** Whole days since the task was last changed, by the viewer's local date. */
-export function daysSinceUpdate(task: Task, today: string): number {
-  return Math.max(0, daysBetween(toDateKey(new Date(task.updatedAt)), today));
+/** Whole days since the task was last changed, counted in Taiwan dates. */
+export function daysSinceUpdate(task: TaskSummary, today: string): number {
+  return Math.max(0, daysBetween(taipeiDateKey(task.updatedAt), today));
 }
 
 /** Due today or within the next DUE_SOON_DAYS days, and still open. */
@@ -97,11 +107,17 @@ export function getTaskAlerts(tasks: Task[], today: string): TaskAlert[] {
       });
     }
     if (isStale(task, today)) {
-      alerts.push({ task, kind: "stale", basis: `已 ${daysSinceUpdate(task, today)} 天沒有任何更新` });
+      alerts.push({
+        task,
+        kind: "stale",
+        basis: `已 ${daysSinceUpdate(task, today)} 天沒有任何更新`,
+      });
     }
   }
   const order: Record<AlertKind, number> = { overdue: 0, high_stalled: 1, due_soon: 2, stale: 3 };
-  return alerts.sort((a, b) => order[a.kind] - order[b.kind] || a.task.dueDate.localeCompare(b.task.dueDate));
+  return alerts.sort(
+    (a, b) => order[a.kind] - order[b.kind] || a.task.dueDate.localeCompare(b.task.dueDate),
+  );
 }
 
 export interface Progress {
@@ -143,12 +159,19 @@ export interface Workload {
   uneven: boolean;
 }
 
-export function getWorkloads(tasks: Task[], today: string, memberIds: readonly string[] = []): Workload[] {
-  const byPerson = new Map<string, Task[]>();
+export function getWorkloads(
+  tasks: readonly TaskSummary[],
+  today: string,
+  memberIds: readonly string[] = [],
+): Workload[] {
+  const byPerson = new Map<string, TaskSummary[]>();
   for (const id of memberIds) if (id !== "") byPerson.set(id, []);
   for (const t of tasks) byPerson.set(t.assigneeId, [...(byPerson.get(t.assigneeId) ?? []), t]);
   const assigned = [...byPerson].filter(([id]) => id !== "");
-  const average = assigned.length === 0 ? 0 : assigned.reduce((n, [, list]) => n + list.filter(isOpen).length, 0) / assigned.length;
+  const average =
+    assigned.length === 0
+      ? 0
+      : assigned.reduce((n, [, list]) => n + list.filter(isOpen).length, 0) / assigned.length;
   return [...byPerson]
     .map(([assigneeId, list]) => {
       const openTasks = list.filter(isOpen);
@@ -163,7 +186,8 @@ export function getWorkloads(tasks: Task[], today: string, memberIds: readonly s
           const left = daysBetween(today, t.dueDate);
           return left >= 0 && left <= WORKLOAD_WINDOW_DAYS;
         }).length,
-        uneven: assigneeId !== "" && openTasks.length >= average * 2 && openTasks.length - average >= 3,
+        uneven:
+          assigneeId !== "" && openTasks.length >= average * 2 && openTasks.length - average >= 3,
       };
     })
     .sort((a, b) => b.open - a.open || b.overdue - a.overdue);
@@ -176,12 +200,24 @@ export interface TaskStats {
   inProgress: number;
   overdue: number;
   done: number;
+  paused: number;
+  /** Everything except paused tasks: what the completion rate is measured against. */
+  counted: number;
+  /** Neither done nor paused. */
+  open: number;
   /** 0-100, rounded */
   completionRate: number;
 }
 
-export function getTaskStats(tasks: Task[], today: string): TaskStats {
+/** Done divided by everything that is not paused, as a whole percentage; 0 when nothing counts. */
+export function completionRate(done: number, total: number, paused: number): number {
+  const counted = total - paused;
+  return counted <= 0 ? 0 : Math.round((done / counted) * 100);
+}
+
+export function getTaskStats(tasks: readonly TaskSummary[], today: string): TaskStats {
   const done = tasks.filter((t) => t.status === "done").length;
+  const paused = tasks.filter((t) => t.status === "paused").length;
   return {
     total: tasks.length,
     today: tasks.filter((t) => isTodayTask(t, today)).length,
@@ -189,23 +225,91 @@ export function getTaskStats(tasks: Task[], today: string): TaskStats {
     inProgress: tasks.filter((t) => t.status === "in_progress").length,
     overdue: tasks.filter((t) => isOverdue(t, today)).length,
     done,
-    completionRate: tasks.length === 0 ? 0 : Math.round((done / tasks.length) * 100),
+    paused,
+    counted: tasks.length - paused,
+    open: tasks.filter(isOpen).length,
+    completionRate: completionRate(done, tasks.length, paused),
   };
 }
 
 const PRIORITY_WEIGHT: Record<Priority, number> = { high: 0, medium: 1, low: 2 };
 
 /** Open tasks in suggested working order: overdue first, then priority, then earliest due date. */
-export function rankOpenTasks(tasks: Task[], today: string): Task[] {
-  return tasks
-    .filter((t) => t.status !== "done" && t.status !== "paused")
-    .sort((a, b) => {
-      const overdue = Number(isOverdue(b, today)) - Number(isOverdue(a, today));
-      if (overdue !== 0) return overdue;
-      const priority = PRIORITY_WEIGHT[a.priority] - PRIORITY_WEIGHT[b.priority];
-      if (priority !== 0) return priority;
-      return a.dueDate.localeCompare(b.dueDate);
-    });
+export function rankOpenTasks<T extends TaskSummary>(tasks: readonly T[], today: string): T[] {
+  return tasks.filter(isOpen).sort((a, b) => {
+    const overdue = Number(isOverdue(b, today)) - Number(isOverdue(a, today));
+    if (overdue !== 0) return overdue;
+    const priority = PRIORITY_WEIGHT[a.priority] - PRIORITY_WEIGHT[b.priority];
+    if (priority !== 0) return priority;
+    return a.dueDate.localeCompare(b.dueDate);
+  });
+}
+
+/** How many tasks the overview's priority list shows. */
+export const PRIORITY_LIST_SIZE = 5;
+
+/** Organisations a brand-new task may be filed under: active ones only. */
+export function companiesForNewTask(companies: readonly Company[]): Company[] {
+  return companies.filter((c) => c.active);
+}
+
+/**
+ * Organisations offered when editing a task: the active ones, plus the task's own organisation
+ * even when it has been deactivated, so past work can still be edited and closed.
+ */
+export function companiesForTask(
+  companies: readonly Company[],
+  originalCompanyId: string | null,
+): Company[] {
+  return companies.filter(
+    (c) => c.active || (originalCompanyId !== null && c.id === originalCompanyId),
+  );
+}
+
+/** Returns an error message when the task would be filed under a deactivated organisation it was not already in. */
+export function validateTaskCompany(
+  companyId: string,
+  originalCompanyId: string | null,
+  companies: readonly Company[],
+): string | null {
+  const company = companies.find((c) => c.id === companyId);
+  if (!company) return "請選擇所屬公司";
+  if (company.active || company.id === originalCompanyId) return null;
+  return originalCompanyId === null
+    ? "已停用的公司或診所不可新增任務"
+    : "不可將任務轉移到已停用的公司或診所";
+}
+
+/**
+ * Organisations offered on a person's form: the active ones, plus deactivated ones the person
+ * already belongs to (those can be removed, or kept). A deactivated one cannot be newly added.
+ */
+export function companiesForMember(
+  companies: readonly Company[],
+  linkedCompanyIds: readonly string[],
+): Company[] {
+  return companies.filter((c) => c.active || linkedCompanyIds.includes(c.id));
+}
+
+/** Drops deactivated organisations the person did not already belong to. */
+export function allowedMemberCompanyIds(
+  selected: readonly string[],
+  linkedCompanyIds: readonly string[],
+  companies: readonly Company[],
+): string[] {
+  const allowed = new Set(companiesForMember(companies, linkedCompanyIds).map((c) => c.id));
+  return selected.filter((id) => allowed.has(id));
+}
+
+const SEED_ID = /^00000000-0000-4000-8000-[0-9a-f]{12}$/i;
+
+/**
+ * True for rows written by the system's own set-up script, which gives its invented sample rows
+ * ids of this fixed shape. A random id cannot take it. It says where the row came from, not
+ * whether someone has since typed real details into it.
+ */
+export function isDemoRecordId(id: string): boolean {
+  return SEED_ID.test(id);
 }
 
 /** Returns an error message, or null when the task can be saved. */

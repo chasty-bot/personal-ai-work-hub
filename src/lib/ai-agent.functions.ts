@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { describeAiFailure, type AiConnectionResult } from "./ai-connection";
+import { AI_DISABLED_MESSAGE, AI_FEATURES_ENABLED } from "./ai-features";
 import type { SnapshotPreviewResult } from "./ai-snapshot";
 
 /**
@@ -11,6 +12,16 @@ import type { SnapshotPreviewResult } from "./ai-snapshot";
 export const testAiConnection = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }): Promise<AiConnectionResult> => {
+    if (!AI_FEATURES_ENABLED) {
+      return {
+        ok: false,
+        code: "not_allowed",
+        message: AI_DISABLED_MESSAGE,
+        mayHaveBeenCharged: false,
+        requestId: null,
+        runId: null,
+      };
+    }
     const { mayRunAnalysis, runConnectionTest } = await import("./ai-agent.server");
     if (!(await mayRunAnalysis(context.supabase))) {
       return {
@@ -32,6 +43,7 @@ export const testAiConnection = createServerFn({ method: "POST" })
 export const previewAnalysisSnapshot = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }): Promise<SnapshotPreviewResult> => {
+    if (!AI_FEATURES_ENABLED) return { ok: false, message: AI_DISABLED_MESSAGE };
     const { mayRunAnalysis } = await import("./ai-agent.server");
     if (!(await mayRunAnalysis(context.supabase))) {
       return { ok: false, message: describeAiFailure("not_allowed", false) };
