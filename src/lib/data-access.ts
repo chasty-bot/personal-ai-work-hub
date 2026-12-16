@@ -1,7 +1,7 @@
 // All database reads and writes for the app. Row-level security in the database decides what
 // each signed-in person may see or change; nothing here is trusted for access control.
 import { supabase } from "@/integrations/supabase/client";
-import { scanAllRows } from "./task-stats";
+import { scanAllRows, STAT_PAGE_SIZE, type ScanOptions } from "./task-stats";
 import type {
   AiSuggestion,
   Company,
@@ -135,14 +135,18 @@ const SUMMARY_COLUMNS =
 
 /**
  * Every task the person may see (optionally of one organisation), without notes or category,
- * for the overview totals. Complete or it throws: see scanAllRows.
+ * for the overview totals. Complete or it throws: see scanAllRows. A cancelled read also throws.
  */
-export async function loadTaskSummaries(companyId: string | null): Promise<TaskSummary[]> {
+export async function loadTaskSummaries(
+  companyId: string | null,
+  options: ScanOptions = {},
+): Promise<TaskSummary[]> {
   return scanAllRows<TaskSummary>(
-    async (afterId, limit) => {
+    async (afterId, limit, signal) => {
       let query = supabase.from("tasks").select(SUMMARY_COLUMNS).order("id").limit(limit);
       if (companyId !== null) query = query.eq("company_id", companyId);
       if (afterId !== null) query = query.gt("id", afterId);
+      if (signal) query = query.abortSignal(signal);
       const { data, error } = await query;
       if (error) throw error;
       return (data ?? []).map((t) => ({
@@ -157,14 +161,17 @@ export async function loadTaskSummaries(companyId: string | null): Promise<TaskS
         updatedAt: t.updated_at,
       }));
     },
-    async () => {
+    async (signal) => {
       let query = supabase.from("tasks").select("id", { count: "exact", head: true });
       if (companyId !== null) query = query.eq("company_id", companyId);
+      if (signal) query = query.abortSignal(signal);
       const { count, error } = await query;
       if (error) throw error;
       if (count === null) throw new AppDataError("無法確認任務總數");
       return count;
     },
+    STAT_PAGE_SIZE,
+    options,
   );
 }
 

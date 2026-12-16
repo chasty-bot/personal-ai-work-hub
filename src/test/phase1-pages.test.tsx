@@ -15,6 +15,7 @@ const spies = vi.hoisted(() => ({
   search: {} as Record<string, unknown>,
   appData: {} as Record<string, unknown>,
   stats: { status: "loading" } as Record<string, unknown>,
+  page: { status: "loading" } as Record<string, unknown>,
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -27,7 +28,7 @@ vi.mock("@tanstack/react-router", () => ({
   Link: ({
     children,
     to,
-    search: _search,
+    search,
     ...rest
   }: {
     children: ReactNode;
@@ -35,7 +36,7 @@ vi.mock("@tanstack/react-router", () => ({
     search?: unknown;
     "aria-label"?: string;
   }) => (
-    <a href={to} {...rest}>
+    <a href={to} data-search={JSON.stringify(search ?? {})} {...rest}>
       {children}
     </a>
   ),
@@ -44,11 +45,16 @@ vi.mock("sonner", () => ({ toast: { error: spies.toastError, success: vi.fn() } 
 vi.mock("@/lib/store", () => ({
   useAppData: () => spies.appData,
   useTaskStats: () => spies.stats,
+  useTaskPage: () => spies.page,
 }));
+// The task page reads only the page-size rule from the data layer; no database client is used.
+vi.mock("@/integrations/supabase/client", () => ({ supabase: {} }));
 
 import { Route as CompaniesRoute } from "@/routes/_authenticated/companies";
 import { Route as OverviewRoute } from "@/routes/_authenticated/index";
+import { Route as MembersRoute } from "@/routes/_authenticated/members";
 import { Route as PermissionsRoute } from "@/routes/_authenticated/permissions";
+import { Route as TasksRoute } from "@/routes/_authenticated/tasks";
 
 const pageOf = (route: unknown) => (route as { component: ComponentType }).component;
 
@@ -96,6 +102,7 @@ afterEach(() => {
   vi.clearAllMocks();
   spies.search = {};
   spies.stats = { status: "loading" };
+  spies.page = { status: "loading" };
 });
 
 describe("Q-1 and Q-2 the permissions page is for admins only", () => {
@@ -259,5 +266,203 @@ describe("V1-13 the overview shows complete numbers or none", () => {
     const Page = pageOf(OverviewRoute);
     render(<Page />);
     expect(screen.getByRole("status").textContent).toContain("已改為顯示全部可查看的組織");
+  });
+});
+
+const DEMO_NOTE = /未標示不代表已確認為真實資料/;
+const openTask = (id: string, over: Partial<TaskSummary> = {}): TaskSummary => ({
+  id,
+  title: `任務 ${id}`,
+  companyId: SEED,
+  assigneeId: "me",
+  startDate: "2026-12-01",
+  dueDate: "2026-12-20",
+  status: "pending",
+  priority: "medium",
+  updatedAt: "2026-12-15T02:00:00Z",
+  ...over,
+});
+const ready = (tasks: TaskSummary[], refreshing = false) => ({
+  status: "ready",
+  tasks,
+  readAt: Date.parse("2026-12-16T02:00:00Z"),
+  refreshing,
+  refresh: vi.fn(),
+});
+/** The body of the priority card: the block that holds the list and the link to the full list. */
+function priorityCard(): HTMLElement {
+  const card = screen.getByRole("link", { name: "前往完整任務列表" }).parentElement;
+  if (!card) throw new Error("priority card not found");
+  return card;
+}
+
+describe("F-4 the overview priority list (Q-5)", () => {
+  it("VF-13 shows exactly five rows when more than five tasks are open, in rank order", () => {
+    signInAs(member({ role: "admin" }));
+    spies.stats = ready([
+      openTask("g"),
+      openTask("f"),
+      openTask("e"),
+      openTask("d"),
+      openTask("c"),
+      openTask("b"),
+      openTask("a"),
+      openTask("done", { status: "done" }),
+    ]);
+    const Page = pageOf(OverviewRoute);
+    render(<Page />);
+
+    const rows = priorityCard().querySelectorAll("li");
+    expect(rows).toHaveLength(5);
+    expect([...rows].map((row) => row.querySelector("span")?.textContent)).toEqual([
+      "任務 a",
+      "任務 b",
+      "任務 c",
+      "任務 d",
+      "任務 e",
+    ]);
+  });
+
+  it("VF-13 shows the real number of rows when fewer than five are open", () => {
+    signInAs(member({ role: "admin" }));
+    spies.stats = ready([openTask("a"), openTask("b"), openTask("p", { status: "paused" })]);
+    const Page = pageOf(OverviewRoute);
+    render(<Page />);
+    expect(priorityCard().querySelectorAll("li")).toHaveLength(2);
+  });
+
+  it("VF-13 shows the existing empty text when nothing is open", () => {
+    signInAs(member({ role: "admin" }));
+    spies.stats = ready([openTask("d", { status: "done" })]);
+    const Page = pageOf(OverviewRoute);
+    render(<Page />);
+    expect(priorityCard().querySelectorAll("li")).toHaveLength(0);
+    expect(priorityCard().textContent).toContain("目前沒有未完成的任務");
+  });
+
+  it("the link to the full list carries the chosen organisation, and none for all organisations", () => {
+    signInAs(member({ role: "admin" }));
+    spies.stats = ready([openTask("a")]);
+    const Page = pageOf(OverviewRoute);
+
+    spies.search = { org: SEED };
+    render(<Page />);
+    const scoped = screen.getByRole("link", { name: "前往完整任務列表" });
+    expect(scoped.getAttribute("href")).toBe("/tasks");
+    expect(JSON.parse(scoped.getAttribute("data-search") ?? "null")).toEqual({ company: SEED });
+    cleanup();
+
+    spies.search = {};
+    render(<Page />);
+    const all = screen.getByRole("link", { name: "前往完整任務列表" });
+    expect(JSON.parse(all.getAttribute("data-search") ?? "null")).toEqual({});
+  });
+});
+
+describe("F-1 and F-2 what the overview draws while reading (R-1)", () => {
+  it("VF-4 the loading screen shows how many rows were read, and no number card", () => {
+    signInAs(member({ role: "admin" }));
+    spies.stats = { status: "loading", rowsRead: 12500 };
+    const Page = pageOf(OverviewRoute);
+    render(<Page />);
+
+    expect(screen.getByRole("status").textContent).toContain("已讀取 12,500 筆");
+    for (const label of ["今日任務", "待處理", "進行中", "已逾期", "完成率", "優先任務"]) {
+      expect(screen.queryByText(label)).toBeNull();
+    }
+    expect((screen.getByRole("button", { name: "重新整理" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("VF-6 a re-read on the same screen keeps the complete numbers and says it is updating", () => {
+    signInAs(member({ role: "admin" }));
+    spies.stats = ready([openTask("a"), openTask("b")], true);
+    const Page = pageOf(OverviewRoute);
+    render(<Page />);
+
+    const notice = screen.getByRole("status");
+    expect(notice.textContent).toContain("更新中");
+    expect(notice.textContent).toContain("10:00");
+    expect(screen.getByText(/統計時間 10:00・共 2 項任務/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "重新整理" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("shows no updating notice when nothing is being re-read", () => {
+    signInAs(member({ role: "admin" }));
+    spies.stats = ready([openTask("a")]);
+    const Page = pageOf(OverviewRoute);
+    render(<Page />);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("VF-9 the error screen shows that a reload is under way and cannot be pressed twice", () => {
+    signInAs(member({ role: "admin" }));
+    const refresh = vi.fn();
+    spies.stats = { status: "error", refresh, retrying: true };
+    const Page = pageOf(OverviewRoute);
+    render(<Page />);
+
+    const button = screen.getByRole("button", { name: "重新載入中…" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    fireEvent.click(button);
+    expect(refresh).not.toHaveBeenCalled();
+    // Still no number while the reload runs.
+    expect(screen.queryByText("今日任務")).toBeNull();
+  });
+});
+
+describe("F-3 every list says that an unmarked row is not confirmed real (VF-12)", () => {
+  it("the organisations list", () => {
+    signInAs(member({ role: "admin" }));
+    const Page = pageOf(CompaniesRoute);
+    render(<Page />);
+    expect(screen.getByText(DEMO_NOTE)).toBeTruthy();
+  });
+
+  it("the people list, which marks only the person with a set-up script id (VF-11)", () => {
+    const seeded = member({ id: "00000000-0000-4000-8000-0000000000b1", name: "示範人員" });
+    const sameShape = member({ id: "00000000-0000-4000-8000-0000000000b9", name: "來源不明" });
+    signInAs(member({ role: "admin" }));
+    spies.appData = { ...spies.appData, members: [seeded, sameShape] };
+    const Page = pageOf(MembersRoute);
+    render(<Page />);
+
+    expect(screen.getByText(DEMO_NOTE)).toBeTruthy();
+    expect(screen.getAllByText("示範資料")).toHaveLength(1);
+    // The unmarked row carries no label of any kind about being real.
+    expect(document.body.textContent).not.toContain("真實資料列");
+    expect(screen.queryByText(/^真實/)).toBeNull();
+  });
+
+  it("the task list, which marks only the task with a set-up script id (VF-11)", () => {
+    signInAs(member({ role: "admin" }));
+    spies.search = { page: 1, size: 50 };
+    const full = (id: string, title: string) => ({
+      ...openTask(id),
+      title,
+      category: "其他",
+      notes: "",
+    });
+    spies.page = {
+      status: "ready",
+      refreshing: false,
+      page: {
+        total: 2,
+        rows: [
+          full("00000000-0000-4000-8000-000000000101", "建置腳本的任務"),
+          full("00000000-0000-4000-8000-000000000199", "來源不明的任務"),
+        ],
+      },
+    };
+    const Page = pageOf(TasksRoute);
+    render(<Page />);
+
+    expect(screen.getByText(DEMO_NOTE)).toBeTruthy();
+    expect(screen.getByText("來源不明的任務")).toBeTruthy();
+    expect(screen.getAllByText("示範資料")).toHaveLength(1);
   });
 });

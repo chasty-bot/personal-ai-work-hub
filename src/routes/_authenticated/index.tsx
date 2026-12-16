@@ -78,9 +78,13 @@ function StatCard({
   );
 }
 
-function StatsLoading() {
+function StatsLoading({ rowsRead }: { rowsRead: number }) {
   return (
     <div className="space-y-6" aria-busy="true" aria-label="統計載入中">
+      <p role="status" className="text-xs text-muted-foreground">
+        統計載入中，讀完全部資料後才會顯示數字
+        {rowsRead > 0 ? `・已讀取 ${rowsRead.toLocaleString("en-US")} 筆` : ""}
+      </p>
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">
         {[0, 1, 2, 3, 4].map((i) => (
           <Skeleton key={i} className="h-24" />
@@ -92,15 +96,16 @@ function StatsLoading() {
 }
 
 /** Shown instead of every number when the totals could not be read completely. */
-function StatsError({ refresh }: { refresh: () => void }) {
+function StatsError({ refresh, retrying }: { refresh: () => void; retrying: boolean }) {
   return (
     <div role="alert" className="rounded-lg border bg-card p-6 text-center">
       <h2 className="text-base font-semibold">統計資料無法完整載入</h2>
       <p className="mt-2 text-sm text-muted-foreground">
         為避免顯示不完整的數字，這裡暫時不顯示任何統計。請稍後再試一次。
       </p>
-      <Button className="mt-4" onClick={refresh}>
-        重新載入
+      <Button className="mt-4" onClick={refresh} disabled={retrying} aria-busy={retrying}>
+        {retrying ? <Loader className="h-4 w-4 animate-spin" /> : null}
+        {retrying ? "重新載入中…" : "重新載入"}
       </Button>
     </div>
   );
@@ -144,7 +149,9 @@ function Index() {
             <Button
               variant="outline"
               disabled={
-                stats.status === "loading" || (stats.status === "ready" && stats.refreshing)
+                stats.status === "loading" ||
+                (stats.status === "ready" && stats.refreshing) ||
+                (stats.status === "error" && stats.retrying)
               }
               onClick={() => (stats.status === "loading" ? undefined : stats.refresh())}
             >
@@ -164,9 +171,9 @@ function Index() {
       ) : null}
 
       {stats.status === "loading" ? (
-        <StatsLoading />
+        <StatsLoading rowsRead={stats.rowsRead} />
       ) : stats.status === "error" ? (
-        <StatsError refresh={stats.refresh} />
+        <StatsError refresh={stats.refresh} retrying={stats.retrying} />
       ) : (
         <Overview
           tasks={stats.tasks}
@@ -214,9 +221,17 @@ function Overview({
 
   return (
     <div>
+      {refreshing ? (
+        <p
+          role="status"
+          className="mb-3 rounded-md border bg-card px-3 py-2 text-sm text-muted-foreground"
+        >
+          更新中…以下仍是 {taipeiTimeLabel(readAt)} 讀取的完整數字，讀完後會一次換成最新數字。
+        </p>
+      ) : null}
       <p className="mb-3 text-xs text-muted-foreground" aria-live="polite">
-        統計時間 {taipeiTimeLabel(readAt)}・共 {stats.total} 項任務{refreshing ? "・更新中…" : ""}
-        。數字由逐頁讀取的完整資料計算並核對總筆數；讀取期間若有人異動資料，可能與資料庫當下略有差異。
+        統計時間 {taipeiTimeLabel(readAt)}・共 {stats.total}{" "}
+        項任務。數字由逐頁讀取的完整資料計算並核對總筆數；讀取期間若有人異動資料，可能與資料庫當下略有差異。
       </p>
 
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">
@@ -277,7 +292,7 @@ function Overview({
             <CardHeader>
               <CardTitle className="text-base">優先任務</CardTitle>
               <CardDescription>
-                未完成任務依「已逾期、優先程度、截止日」排序的前 {PRIORITY_LIST_SIZE} 項
+                未完成任務依「已逾期、優先程度、截止日、編號」排序的前 {PRIORITY_LIST_SIZE} 項
               </CardDescription>
             </CardHeader>
             <CardContent>

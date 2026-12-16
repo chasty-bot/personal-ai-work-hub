@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { ToneBadge } from "@/components/badges";
-import { DemoBadge } from "@/components/demo-badge";
+import { DemoBadge, DemoSourceNote } from "@/components/demo-badge";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -150,6 +150,7 @@ function CompaniesPage() {
         </p>
       ) : null}
 
+      <DemoSourceNote />
       <Card className="overflow-hidden shadow-(--shadow-card)">
         <div className="overflow-x-auto">
           <Table>

@@ -289,9 +289,10 @@ export function useAppData(): AppData {
 }
 
 export type TaskStatsState =
-  | { status: "loading" }
+  /** Nothing read for this view yet; rowsRead counts the rows fetched so far. */
+  | { status: "loading"; rowsRead: number }
   /** The totals could not be read completely, so none are shown. */
-  | { status: "error"; refresh: () => void }
+  | { status: "error"; refresh: () => void; retrying: boolean }
   | {
       status: "ready";
       tasks: TaskSummary[];
@@ -305,15 +306,28 @@ export type TaskStatsState =
  * Every task of one organisation, or of all the person may see (null), for the overview totals.
  * Read again on entering the page, on switching organisation, after any saved change, when the
  * page returns to the foreground and on request; never on a timer.
+ *
+ * Entering the page or switching organisation always starts from "loading": numbers read for an
+ * earlier visit are never shown and are not kept after leaving. A re-read on the same screen
+ * keeps the last complete numbers and marks them as refreshing. A read that is replaced or left
+ * behind is cancelled.
  */
 export function useTaskStats(companyId: string | null): TaskStatsState {
   const { data: session } = lovable.auth.useSession();
   const userId = session?.user.id;
+  const [rowsRead, setRowsRead] = useState(0);
   const query = useQuery({
     queryKey: [QUERY_KEY, "task-stats", userId, companyId],
-    queryFn: () => loadTaskSummaries(companyId),
+    queryFn: ({ signal }) => {
+      setRowsRead(0);
+      return loadTaskSummaries(companyId, {
+        signal,
+        onProgress: (progress) => setRowsRead(progress.rows),
+      });
+    },
     enabled: userId !== undefined,
     staleTime: 0,
+    gcTime: 0,
     refetchOnMount: "always",
     refetchOnWindowFocus: "always",
     refetchInterval: false,
@@ -321,8 +335,11 @@ export function useTaskStats(companyId: string | null): TaskStatsState {
   });
   const refresh = () => void query.refetch();
   // A failed re-read hides the earlier numbers too: old and new are never mixed.
-  if (query.isError) return { status: "error", refresh };
-  if (query.data === undefined) return { status: "loading" };
+  if (query.isError) return { status: "error", refresh, retrying: query.isFetching };
+  // Only numbers read since this view was opened count; anything older is treated as not read.
+  if (query.data === undefined || !query.isFetchedAfterMount) {
+    return { status: "loading", rowsRead: query.isFetching ? rowsRead : 0 };
+  }
   return {
     status: "ready",
     tasks: query.data,

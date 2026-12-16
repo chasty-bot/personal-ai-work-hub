@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { z } from "zod";
 
 import { PriorityBadge, StatusBadge } from "@/components/badges";
-import { DemoBadge } from "@/components/demo-badge";
+import { DemoBadge, DemoSourceNote } from "@/components/demo-badge";
 import { PageHeader } from "@/components/page-header";
 import { TaskFormDialog } from "@/components/task-form-dialog";
 import {
@@ -233,6 +233,7 @@ function TasksPage() {
         </Button>
       </div>
 
+      <DemoSourceNote />
       <Card className="overflow-hidden shadow-(--shadow-card)">
         <div className="overflow-x-auto">
           <Table>

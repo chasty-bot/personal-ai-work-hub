@@ -234,14 +234,24 @@ export function getTaskStats(tasks: readonly TaskSummary[], today: string): Task
 
 const PRIORITY_WEIGHT: Record<Priority, number> = { high: 0, medium: 1, low: 2 };
 
-/** Open tasks in suggested working order: overdue first, then priority, then earliest due date. */
+/** A priority value this app does not know sorts after every known one. */
+function priorityWeight(priority: string): number {
+  return (PRIORITY_WEIGHT as Record<string, number | undefined>)[priority] ?? 99;
+}
+
+/**
+ * Open tasks in suggested working order: overdue first, then priority, then earliest due date,
+ * then id, so the order is the same however the rows arrived.
+ */
 export function rankOpenTasks<T extends TaskSummary>(tasks: readonly T[], today: string): T[] {
   return tasks.filter(isOpen).sort((a, b) => {
     const overdue = Number(isOverdue(b, today)) - Number(isOverdue(a, today));
     if (overdue !== 0) return overdue;
-    const priority = PRIORITY_WEIGHT[a.priority] - PRIORITY_WEIGHT[b.priority];
+    const priority = priorityWeight(a.priority) - priorityWeight(b.priority);
     if (priority !== 0) return priority;
-    return a.dueDate.localeCompare(b.dueDate);
+    const due = a.dueDate.localeCompare(b.dueDate);
+    if (due !== 0) return due;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
 }
 
@@ -301,15 +311,58 @@ export function allowedMemberCompanyIds(
   return selected.filter((id) => allowed.has(id));
 }
 
-const SEED_ID = /^00000000-0000-4000-8000-[0-9a-f]{12}$/i;
+/**
+ * The ids the set-up script (drizzle/migrations/0000_create_core_schema.sql) gave its invented
+ * sample rows, one by one: organisations, positions, people, tasks, AI suggestions. Kept equal
+ * to that file by a test. Ids used only by the test seed are deliberately not here.
+ */
+export const DEMO_RECORD_IDS: readonly string[] = [
+  "00000000-0000-4000-8000-0000000000c1",
+  "00000000-0000-4000-8000-0000000000c2",
+  "00000000-0000-4000-8000-0000000000c3",
+  "00000000-0000-4000-8000-0000000000c4",
+  "00000000-0000-4000-8000-0000000000c5",
+  "00000000-0000-4000-8000-0000000000a1",
+  "00000000-0000-4000-8000-0000000000a2",
+  "00000000-0000-4000-8000-0000000000a3",
+  "00000000-0000-4000-8000-0000000000a4",
+  "00000000-0000-4000-8000-0000000000a5",
+  "00000000-0000-4000-8000-0000000000b1",
+  "00000000-0000-4000-8000-0000000000b2",
+  "00000000-0000-4000-8000-0000000000b3",
+  "00000000-0000-4000-8000-0000000000b4",
+  "00000000-0000-4000-8000-0000000000b5",
+  "00000000-0000-4000-8000-000000000101",
+  "00000000-0000-4000-8000-000000000102",
+  "00000000-0000-4000-8000-000000000103",
+  "00000000-0000-4000-8000-000000000104",
+  "00000000-0000-4000-8000-000000000105",
+  "00000000-0000-4000-8000-000000000106",
+  "00000000-0000-4000-8000-000000000107",
+  "00000000-0000-4000-8000-000000000108",
+  "00000000-0000-4000-8000-000000000109",
+  "00000000-0000-4000-8000-000000000110",
+  "00000000-0000-4000-8000-000000000111",
+  "00000000-0000-4000-8000-000000000112",
+  "00000000-0000-4000-8000-000000000113",
+  "00000000-0000-4000-8000-000000000114",
+  "00000000-0000-4000-8000-000000000201",
+  "00000000-0000-4000-8000-000000000202",
+  "00000000-0000-4000-8000-000000000203",
+  "00000000-0000-4000-8000-000000000204",
+  "00000000-0000-4000-8000-000000000205",
+  "00000000-0000-4000-8000-000000000206",
+];
+const DEMO_RECORD_ID_SET = new Set(DEMO_RECORD_IDS);
 
 /**
- * True for rows written by the system's own set-up script, which gives its invented sample rows
- * ids of this fixed shape. A random id cannot take it. It says where the row came from, not
- * whether someone has since typed real details into it.
+ * True only when the row carries an id the set-up script wrote. That shows where the id comes
+ * from, nothing more: the row's details may have been edited since, and an id is only a default,
+ * so a row made later could in principle be given one. False means "origin not known", never
+ * "confirmed real".
  */
 export function isDemoRecordId(id: string): boolean {
-  return SEED_ID.test(id);
+  return DEMO_RECORD_ID_SET.has(id);
 }
 
 /** Returns an error message, or null when the task can be saved. */

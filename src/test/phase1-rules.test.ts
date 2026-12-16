@@ -1,6 +1,9 @@
 // Phase one (plan V3.4): overview rules P0-2 to P0-5, deactivated organisations (G-2, G-3), the
 // priority list (Q-5), list paging (Q-4), sample-data marking (Q-8) and read-only AI permissions
 // (Q-3). Pure functions only: nothing here signs in or reaches a database.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // The database client is not part of these tests: only the page-size rule is read from that file.
@@ -26,6 +29,7 @@ import {
   companiesForTask,
   completionRate,
   daysSinceUpdate,
+  DEMO_RECORD_IDS,
   getTaskStats,
   getWorkloads,
   isDemoRecordId,
@@ -284,5 +288,70 @@ describe("Q-4 the task list is paged by the database", () => {
     expect(clampPageSize(-3)).toBe(50);
     expect(clampPageSize(12.5)).toBe(50);
     expect(clampPageSize(Number.NaN)).toBe(50);
+  });
+});
+
+describe("F-3 the sample-data list is exactly the set-up script's ids (static check of project files)", () => {
+  const FIXED_ID = /00000000-0000-4000-8000-[0-9a-f]{12}/g;
+  const idsIn = (path: string) =>
+    [...new Set(readFileSync(resolve(process.cwd(), path), "utf8").match(FIXED_ID) ?? [])].sort();
+  const setUpIds = idsIn("drizzle/migrations/0000_create_core_schema.sql");
+  const testSeedIds = idsIn("docs/testing/d2-2-a-test-seed.sql");
+
+  it("VF-10 equals the ids written by the set-up script: none missing, none extra", () => {
+    expect(setUpIds.length).toBe(35);
+    expect([...DEMO_RECORD_IDS].sort()).toEqual(setUpIds);
+    expect(new Set(DEMO_RECORD_IDS).size).toBe(DEMO_RECORD_IDS.length);
+  });
+
+  it("VF-10 holds no id of the test seed, which shares none with the set-up script", () => {
+    expect(testSeedIds.length).toBeGreaterThan(0);
+    // No overlap exists today; if one is ever added it must be listed here on purpose.
+    const sharedOnPurpose: string[] = [];
+    expect(testSeedIds.filter((id) => setUpIds.includes(id))).toEqual(sharedOnPurpose);
+    for (const id of testSeedIds) expect(isDemoRecordId(id)).toBe(false);
+  });
+
+  it("VF-11 an id of the same shape that the set-up script did not write is not marked", () => {
+    expect(isDemoRecordId("00000000-0000-4000-8000-0000000000c6")).toBe(false);
+    expect(isDemoRecordId("00000000-0000-4000-8000-000000000115")).toBe(false);
+    expect(isDemoRecordId("00000000-0000-4000-8000-00000000d2a1")).toBe(false);
+    expect(isDemoRecordId("00000000-0000-4000-8000-0000000000C1")).toBe(false);
+    for (const id of DEMO_RECORD_IDS) expect(isDemoRecordId(id)).toBe(true);
+  });
+});
+
+describe("F-4 the priority order is fixed for any data", () => {
+  it("VF-14 orders by id when overdue, priority and due date are all equal", () => {
+    const same = { priority: "medium", dueDate: "2026-12-20" } as const;
+    const rows = [
+      task({ id: "c", ...same }),
+      task({ id: "a", ...same }),
+      task({ id: "b", ...same }),
+    ];
+    expect(rankOpenTasks(rows, TODAY).map((t) => t.id)).toEqual(["a", "b", "c"]);
+    expect(rankOpenTasks([...rows].reverse(), TODAY).map((t) => t.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("VF-14 keeps overdue, then priority, then due date ahead of the id", () => {
+    const rows = [
+      task({ id: "a", priority: "low", dueDate: "2026-12-20" }),
+      task({ id: "b", priority: "high", dueDate: "2026-12-25" }),
+      task({ id: "c", priority: "high", dueDate: "2026-12-22" }),
+      task({ id: "z", priority: "low", dueDate: "2026-12-01" }),
+    ];
+    expect(rankOpenTasks(rows, TODAY).map((t) => t.id)).toEqual(["z", "c", "b", "a"]);
+  });
+
+  it("VF-14 puts an unknown priority after every known one, without failing", () => {
+    const due = "2026-12-20";
+    const rows = [
+      task({ id: "u1", priority: "urgent" as Task["priority"], dueDate: due }),
+      task({ id: "l", priority: "low", dueDate: due }),
+      task({ id: "u0", priority: "" as Task["priority"], dueDate: due }),
+      task({ id: "h", priority: "high", dueDate: due }),
+      task({ id: "m", priority: "medium", dueDate: due }),
+    ];
+    expect(rankOpenTasks(rows, TODAY).map((t) => t.id)).toEqual(["h", "m", "l", "u0", "u1"]);
   });
 });
